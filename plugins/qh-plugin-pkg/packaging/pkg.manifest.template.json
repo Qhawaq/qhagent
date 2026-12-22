@@ -1,0 +1,13 @@
+{
+  "name": "pkg",
+  "version": "0.1.0",
+  "binary": "qh-plugin-pkg{exe}",
+  "binary_sha256": {},
+  "os": ["linux", "windows"],
+  "privilege": "elevated",
+  "capabilities": ["fs.read", "fs.write", "proc.exec", "registry.read", "net.outbound", "pkg.install", "pkg.remove", "system.reboot"],
+  "actions": [
+    { "name": "install", "mutating": true, "output": "json", "timeout_secs": 7200 },
+    { "name": "remove", "mutating": true, "output": "json", "timeout_secs": 3600 }
+  ]
+}

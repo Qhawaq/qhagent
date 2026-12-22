@@ -1,0 +1,21 @@
+[package]
+name = "qhctl"
+description = "Operator tool: key generation, plugin manifest signing, job signing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-protocol.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+humantime.workspace = true
+base64.workspace = true
+serde.workspace = true
+reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }

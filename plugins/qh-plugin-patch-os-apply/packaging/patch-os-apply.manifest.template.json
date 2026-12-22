@@ -1,0 +1,13 @@
+{
+  "name": "patch-os-apply",
+  "version": "0.1.0",
+  "binary": "qh-plugin-patch-os-apply{exe}",
+  "binary_sha256": {},
+  "os": ["linux", "windows"],
+  "privilege": "elevated",
+  "capabilities": ["fs.read", "fs.write", "proc.exec", "registry.read", "registry.write", "wua.read", "wua.install", "pkg.install", "service.control", "system.reboot"],
+  "actions": [
+    { "name": "install", "mutating": true, "output": "json", "timeout_secs": 10800 },
+    { "name": "repair", "mutating": true, "output": "json", "timeout_secs": 14400 }
+  ]
+}

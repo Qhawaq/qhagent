@@ -1,0 +1,28 @@
+[Unit]
+Description=qhagent - universal endpoint agent
+Documentation=https://github.com/Qhawaq/qhagent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/qhagent -c /etc/qhagent/agent.toml run
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+StateDirectory=qhagent
+StateDirectoryMode=0711
+# The core runs as root: it must drop privileges for privilege="user" plugins and run
+# privilege="elevated" ones (package managers). Filesystem sandboxing is therefore NOT applied
+# here (children inherit it and apt/dnf would break); isolation is done per plugin instead.
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

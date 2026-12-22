@@ -1,0 +1,13 @@
+{
+  "name": "patch-os",
+  "version": "0.1.0",
+  "binary": "qh-plugin-patch-os{exe}",
+  "binary_sha256": {},
+  "os": ["linux", "windows"],
+  "privilege": "user",
+  "capabilities": ["fs.read", "proc.exec", "registry.read", "wua.read"],
+  "actions": [
+    { "name": "scan", "mutating": false, "output": "json", "timeout_secs": 900 },
+    { "name": "diagnose", "mutating": false, "output": "json", "timeout_secs": 900 }
+  ]
+}

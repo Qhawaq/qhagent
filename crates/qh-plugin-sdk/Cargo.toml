@@ -1,0 +1,15 @@
+[package]
+name = "qh-plugin-sdk"
+description = "SDK to write qhagent plugins (out-of-process, local socket / named pipe IPC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "sync"] }
+interprocess.workspace = true
+anyhow.workspace = true

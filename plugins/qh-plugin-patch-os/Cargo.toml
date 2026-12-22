@@ -1,0 +1,12 @@
+[package]
+name = "qh-plugin-patch-os"
+description = "qhagent plugin: OS updates available now (apt, dnf, Windows Update Agent), security classification, pending reboot, diagnosis of the update stack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-patch.workspace = true
+qh-plugin-sdk.workspace = true
+serde_json.workspace = true

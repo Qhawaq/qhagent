@@ -1,0 +1,15 @@
+[package]
+name = "qh-plugin-inventory-hardware"
+description = "qhagent plugin: minimal hardware inventory as CycloneDX 1.6 (machine, firmware, CPU, memory, disks, NICs, TPM)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-plugin-sdk.workspace = true
+qh-bom.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+gethostname.workspace = true

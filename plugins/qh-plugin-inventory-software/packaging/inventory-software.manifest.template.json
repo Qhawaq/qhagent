@@ -1,0 +1,12 @@
+{
+  "name": "inventory-software",
+  "version": "0.1.0",
+  "binary": "qh-plugin-inventory-software{exe}",
+  "binary_sha256": {},
+  "os": ["linux", "windows"],
+  "privilege": "user",
+  "capabilities": ["fs.read", "proc.exec", "registry.read", "wmi.read"],
+  "actions": [
+    { "name": "collect", "mutating": false, "output": "cyclonedx-1.6", "timeout_secs": 600 }
+  ]
+}

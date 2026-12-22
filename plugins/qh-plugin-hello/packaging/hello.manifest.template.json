@@ -1,0 +1,14 @@
+{
+  "name": "hello",
+  "version": "0.1.0",
+  "binary": "qh-plugin-hello{exe}",
+  "binary_sha256": {},
+  "os": ["linux", "windows", "macos"],
+  "privilege": "user",
+  "capabilities": [],
+  "actions": [
+    { "name": "ping",  "mutating": false, "output": "json", "timeout_secs": 30 },
+    { "name": "sleep", "mutating": false, "output": "json", "timeout_secs": 3 },
+    { "name": "echo",  "mutating": true,  "output": "json", "timeout_secs": 30 }
+  ]
+}

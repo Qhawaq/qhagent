@@ -1,0 +1,19 @@
+[package]
+name = "qh-plugin-pkg"
+description = "qhagent plugin (elevated, mutating, signed jobs only): install and remove application software (apt, dnf, Windows MSI/EXE)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-patch.workspace = true
+qh-plugin-sdk.workspace = true
+qh-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+toml.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true

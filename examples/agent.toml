@@ -1,0 +1,45 @@
+# qhagent configuration
+agent_id = "pc01.site1"            # must equal the CN of client_cert
+# state_dir  = "/var/lib/qhagent"
+# plugin_dir = "/usr/lib/qhagent/plugins"
+allow_mutating = false               # true = accept signed install/remove/patch jobs
+
+[server]                              # omit the whole section to run offline (results stay in spool)
+url = "https://sccm.example.lan:8443"
+ca_cert = "/etc/qhagent/ca.pem"
+client_cert = "/etc/qhagent/agent.pem"
+client_key = "/etc/qhagent/agent.key"
+poll_interval = "60s"
+poll_jitter = "15s"
+heartbeat_interval = "5m"
+
+[trust]
+plugin_keys = ["<base64 ed25519 public key>"]   # qhctl keygen
+job_keys    = ["<base64 ed25519 public key>"]
+
+[plugins]
+enabled = ["hello"]
+allowed_capabilities = ["fs.read", "registry.read", "wmi.read", "wua.read", "proc.exec"]
+unprivileged_user = "qhagent-plugin"  # Unix: account for privilege="user" plugins
+default_timeout = "10m"
+
+[[schedule]]
+plugin = "hello"
+action = "ping"
+every = "1h"
+jitter = "5m"
+
+# With unattended-upgrades active the inventory must follow the installed packages closely:
+# every 6 h. The server re-matches only when the content changes (a compressed BOM is ~200 KB).
+# Enable the plugins in [plugins].enabled to use these schedules.
+# [[schedule]]
+# plugin = "inventory-software"
+# action = "collect"
+# every = "6h"
+# jitter = "30m"
+#
+# [[schedule]]
+# plugin = "patch-os"
+# action = "scan"
+# every = "6h"
+# jitter = "30m"

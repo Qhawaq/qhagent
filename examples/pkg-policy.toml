@@ -1,0 +1,28 @@
+# pkg-policy.toml — host policy of the `pkg` plugin. Lives next to agent.toml
+# (/etc/qhagent/pkg-policy.toml), owned by root, mode 0644 or 0600: a file writable by group or
+# others makes the plugin refuse everything. Without this file nothing is installed (fail closed);
+# removal still works, with the built-in protections.
+
+# Never removed, besides the built-in list (qhagent, apt, dpkg, libc6, dnf, rpm, glibc, systemd,
+# sudo, openssh-server, bash, coreutils…), Essential/required packages and the running kernel.
+protected = ["haproxy", "wireguard-tools"]
+# (top-level key: it must come before the first [section])
+
+# source = "internal" (default): the sources configured on the host. Every package of the
+# transaction, dependencies included, must come from one of these origins.
+[internal]
+apt_uris  = ["https://repo.example.lan/ubuntu"]        # URI prefixes, as in the sources files
+dnf_repos = ["qh-internal-baseos", "qh-internal-apps"] # repository ids
+# Windows: installer locations (https:// URL prefixes or absolute paths); TOML literal strings for paths
+win_sources = ['https://repo.example.lan/win/', '\\fs01\software\']
+
+# source = "public": emergency, enabled for one transaction only, in addition to [internal].
+[public]
+# apt: a sources file that is NOT in /etc/apt/sources.list.d (the plugin uses it through a
+# temporary apt configuration; the host's own lists are never touched). Same ownership rules.
+apt_sources = "/etc/qhagent/pkg-public.sources"
+apt_uris    = ["http://archive.ubuntu.com/ubuntu", "http://security.ubuntu.com/ubuntu"]
+# dnf: repositories defined on the host with enabled=0, passed as --enablerepo for the transaction
+dnf_repos   = ["baseos", "appstream"]
+# Windows: vendor download locations accepted in an emergency (the SHA-256 is still in the job)
+win_sources = ["https://www.7-zip.org/a/", "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/"]

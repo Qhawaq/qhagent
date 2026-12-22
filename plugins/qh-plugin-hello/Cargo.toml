@@ -1,0 +1,12 @@
+[package]
+name = "qh-plugin-hello"
+description = "Test/diagnostic plugin for qhagent (ping, echo, sleep)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-plugin-sdk.workspace = true
+serde_json.workspace = true
+gethostname.workspace = true

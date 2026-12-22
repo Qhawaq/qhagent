@@ -1,0 +1,14 @@
+[package]
+name = "qh-patch"
+description = "OS update logic shared by the patch-os (read-only) and patch-os-apply (mutating) plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-plugin-sdk.workspace = true
+qh-protocol.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+gethostname.workspace = true

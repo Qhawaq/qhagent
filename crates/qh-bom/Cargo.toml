@@ -1,0 +1,10 @@
+[package]
+name = "qh-bom"
+description = "Minimal CycloneDX 1.6 JSON model shared by qhagent inventory plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "qh-plugin-inventory-software"
+description = "qhagent plugin: installed software inventory as CycloneDX 1.6 (purl + CPE)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+qh-plugin-sdk.workspace = true
+qh-bom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+gethostname.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
