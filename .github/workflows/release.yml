@@ -1,0 +1,58 @@
+name: release
+
+# Step 1 of a release (step 2 is setup.yml): pushing a tag vX.Y.Z builds the Windows programs and puts
+# them in a DRAFT release. See docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.97.0"
+  RUSTUP_TOOLCHAIN: "1.97.0"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: x86, target: i686-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version of the programs
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [[ "v$v" == "$GITHUB_REF_NAME" ]] || { echo "tag $GITHUB_REF_NAME, version $v in Cargo.toml"; exit 1; }
+      - run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal --target ${{ matrix.target }}
+      - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - run: cargo build --release --workspace --locked --target ${{ matrix.target }}
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory ${{ matrix.arch }} | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/*.exe ${{ matrix.arch }}/
+          Remove-Item ${{ matrix.arch }}/qh-plugin-hello.exe
+          Compress-Archive ${{ matrix.arch }} windows-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v7
+        with: { name: "windows-${{ matrix.arch }}", path: "windows-${{ matrix.arch }}.zip" }
+
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - run: |
+          sha256sum windows-x64.zip windows-x86.zip | tee BUILD-SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "qhagent ${GITHUB_REF_NAME#v}" \
+            --notes "Draft: plugins not signed yet, see docs/releasing.md" windows-x64.zip windows-x86.zip BUILD-SHA256SUMS

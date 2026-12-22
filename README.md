@@ -7,18 +7,18 @@ The **core** contains no domain logic. It handles identity, mutual TLS, verifica
 plugin supervision and auditing. Inventory, patching and packages are **plugins**: separate, signed
 processes that run with the least privilege they need. The agent opens **no listening port**.
 
-> **Status: pre-release (0.1.0).** Linux with apt is tested end to end. On Windows the agent runs as a
-> native service; plugins were tested on Windows 11, while the service and the current core are new
-> and still being validated on real machines. There is no installer yet. Binaries produced by CI are
-> **not code-signed**.
+> **Status: pre-release (0.1.0).** Tested end to end on Linux with apt, and on Windows 11, Windows
+> Server 2022 and 2025. The installer is new. Windows programs are **not code-signed** yet, so Windows
+> warns before running them.
 
 ## What works
 
 | Component | Linux | Windows |
 |---|---|---|
-| Core: signed jobs, plugin isolation, audit, offline queue | Tested (Debian/Ubuntu) | Tested on Windows 11 (earlier core) |
-| Service | systemd | Native service, being validated |
-| Enrollment, certificate renewal, signed configuration, proxy | Tested | Being validated |
+| Core: signed jobs, plugin isolation, audit, offline queue | Tested (Debian/Ubuntu) | Tested |
+| Service | systemd | Native service, tested |
+| Enrollment, certificate renewal, signed configuration, proxy | Tested | Implemented, not yet used with a real server |
+| Installation with an activation code | `qhagent activate` | Guided or unattended setup |
 | `inventory-software`: CycloneDX 1.6 SBOM with purl and CPE | dpkg, rpm, snap, flatpak | Registry, hotfixes, server roles (tested on Windows 11) |
 | `inventory-hardware`: firmware, CPU microcode, disks, NICs, TPM | Tested | Tested on Windows 11 |
 | `patch-os`: available updates, reboot state, diagnosis (read only) | apt tested; dnf supported, not validated | Windows Update, tested on Windows 11 |
@@ -58,7 +58,7 @@ crates/qh-bom           CycloneDX model used by the inventory plugins
 crates/qh-patch         update scan and diagnosis, shared by the patch plugins
 crates/qh-winsec        Windows access control: checks and protects the files of the agent
 plugins/                the plugins
-packaging/linux         systemd unit and install script
+packaging/              systemd unit and install script (Linux), installer (Windows)
 examples/               agent.toml, pkg-policy.toml
 scripts/, tests/        end-to-end tests and mock server
 docs/                   plugin and protocol reference
@@ -122,6 +122,19 @@ qhagent service uninstall          # configuration, key and logs stay
 
 The log is `C:\ProgramData\qhagent\logs\qhagent.log` (5 MB, four old files kept).
 
+## Activation code
+
+A server can pack all a new host needs in one text to paste. On Windows the installer asks for it; on
+Linux, once the program and the plugins are installed:
+
+```bash
+sudo qhagent activate --code-file code.txt     # writes /etc/qhagent
+sudo systemctl enable --now qhagent
+qhagent status                                 # what it is doing, in plain words
+```
+
+`qhctl activation-code` builds a code by hand. See [Windows installer](docs/windows-setup.md).
+
 ## Enrollment
 
 With a server, a new host needs only its `agent_id`, the server address, the CA certificate and a
@@ -151,8 +164,10 @@ everything; it refuses to run where the qhagent service already exists.
 
 ## Documentation
 
+- [Windows installer](docs/windows-setup.md)
 - [Plugins](docs/plugins.md)
 - [Protocol and writing a plugin](docs/protocol.md)
+- [Releasing](docs/releasing.md)
 - [Security policy](SECURITY.md)
 
 ## License and authors

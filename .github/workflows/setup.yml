@@ -1,0 +1,49 @@
+name: setup
+
+# Step 2 of a release: builds the installer from the draft release, once the plugin manifests signed on
+# the maintainer's computer are there (scripts/sign-release.sh starts it).
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Tag of the draft release, e.g. v0.1.0", required: true, type: string }
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.tag }}" }
+      - name: Programs and signed manifests
+        shell: bash
+        run: |
+          mkdir stage && cd stage
+          gh release download "$TAG" -p 'windows-*.zip' -p BUILD-SHA256SUMS -p plugin-manifests.zip
+          sha256sum -c BUILD-SHA256SUMS
+          7z x -y windows-x64.zip >/dev/null && 7z x -y windows-x86.zip >/dev/null && 7z x -y plugin-manifests.zip >/dev/null
+          for a in x64 x86; do
+            mkdir -p $a/plugins; mv $a/qh-plugin-*.exe $a/plugins/; mv $a/qhctl.exe ../qhctl-$a.exe
+            for m in $a/plugins/*.manifest.json; do
+              b=$a/plugins/$(jq -r '.binary | sub("\\{exe\\}"; ".exe")' "$m")
+              [[ "$(jq -r .binary_sha256.windows "$m")" == "$(sha256sum "$b" | cut -d' ' -f1)" ]] || { echo "$m does not match $b"; exit 1; }
+              [[ -f "${m%.json}.sig" ]] || { echo "$m is not signed"; exit 1; }
+            done
+            [[ $(ls $a/plugins/*.manifest.json | wc -l) == $(ls $a/plugins/*.exe | wc -l) ]] || { echo "$a: a plugin has no manifest"; exit 1; }
+          done
+      - shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:TAG.TrimStart('v'))" "/DStage=$PWD\stage" "/O$PWD\out" packaging\windows\qhagent.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - shell: bash
+        run: |
+          mv qhctl-x64.exe out/qhctl-windows-x64.exe
+          (cd out && sha256sum *.exe > SHA256SUMS && cat SHA256SUMS)
+          gh release upload "$TAG" out/* --clobber

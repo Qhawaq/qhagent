@@ -19,8 +19,10 @@ function Setup([string]$name, [string[]]$more) {
     $p = Start-Process $Setup -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=""$setupLog""") + $more) -Wait -PassThru
     return $p.ExitCode
 }
+# the log of the agent goes to stderr: with 'Stop' PowerShell 5.1 would take it for a failure
+function Agent { $ErrorActionPreference = 'Continue'; & "$App\qhagent.exe" @args 2>$null | Out-String }
 function State { (Get-CimInstance Win32_Service -Filter "Name='qhagent'").State }
-function Status { & "$App\qhagent.exe" status --json | Out-String | ConvertFrom-Json }
+function Status { Agent status --json | ConvertFrom-Json }
 function WaitFor([int]$secs, [scriptblock]$cond) {
     $t = [Diagnostics.Stopwatch]::StartNew()
     while ($t.Elapsed.TotalSeconds -lt $secs) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 500 }
@@ -60,14 +62,14 @@ try {
     if (WaitFor 30 { (Status).state -eq 'connecting' }) { Ok 'status: server not reachable yet, as expected' } else { Ko 'status' ((Status).state) }
     $s = Status
     if ($s.agent_id -eq 'test01.site1' -and $s.server -eq 'qh-setup-test.invalid') { Ok 'registered with the name and server of the code' } else { Ko 'identity' "$($s.agent_id) $($s.server)" }
-    $text = & "$App\qhagent.exe" status --lang it | Out-String
+    $text = Agent status --lang it
     if ($text -match 'Server non ancora raggiungibile') { Ok 'status in Italian' } else { Ko 'status in Italian' $text }
     $users = 'S-1-5-32-545'
     $sid = { param($p) @((Get-Acl -LiteralPath $p).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }) }
     if ((& $sid "$Data\public\status.json") -contains $users) { Ok 'users can read the status' } else { Ko 'status ACL' ((& $sid "$Data\public\status.json") -join ' ') }
     $open = @('agent.toml', 'agent.key', 'enroll.token' | Where-Object { @(& $sid "$Data\$_" | Where-Object { @('S-1-5-18', 'S-1-5-32-544', $id.Identity.User.Value) -notcontains $_ }).Count })
     if ($open.Count -eq 0) { Ok 'configuration, key and token closed to users' } else { Ko 'open files' ($open -join ', ') }
-    $out = & "$App\qhagent.exe" plugins 2>$null | Out-String
+    $out = Agent plugins
     $missing = @('inventory-software', 'inventory-hardware', 'patch-os' | Where-Object { $out -notmatch "(?m)^$_ " })
     if ($missing.Count -eq 0) { Ok 'plugins of the setup accepted (signature and permissions)' } else { Ko 'plugins' "$($missing -join ', '): $out" }
     $lnk = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*qhagent*.lnk')
