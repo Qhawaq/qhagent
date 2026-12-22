@@ -222,10 +222,13 @@ pub fn parse(
     c.manager = "wua".into();
     c.warnings.extend(strs(v.get("errors")));
     if let Some(e) = s(&v, "search_error") {
-        return Err(format!(
-            "Windows Update search failed ({}): {e}",
-            s(&v, "search_hresult").unwrap_or_default()
-        ));
+        let hr = s(&v, "search_hresult").unwrap_or_default();
+        // WU_E_DS_UNKNOWNSERVICE on an offline search: there is no earlier search to read from. The
+        // system gives only the number, which says nothing to who reads the report.
+        if !online && hr.eq_ignore_ascii_case("0x80248014") {
+            return Err(format!("Windows Update has never searched for updates on this host ({hr}): run an online scan first"));
+        }
+        return Err(format!("Windows Update search failed ({hr}): {e}"));
     }
     match v.get("result_code").and_then(Value::as_i64) {
         Some(2) => {}
@@ -384,6 +387,9 @@ mod tests {
         let mut c = Collected::default();
         let e = parse(r#"{"errors":"AutoUpdate: x","search_error":"no network","search_hresult":"0x8024402C"}"#, true, Server::Default, "x", &mut c).unwrap_err();
         assert!(e.contains("0x8024402C"), "{e}");
+        let never = r#"{"search_error":"Exception from HRESULT: 0x80248014","search_hresult":"0x80248014"}"#;
+        assert!(parse(never, false, Server::Default, "x", &mut c).unwrap_err().contains("never searched"));
+        assert!(parse(never, true, Server::Default, "x", &mut c).unwrap_err().contains("search failed (0x80248014)"));
         assert_eq!(c.warnings, vec!["AutoUpdate: x"]);
         let mut c = Collected::default();
         parse(

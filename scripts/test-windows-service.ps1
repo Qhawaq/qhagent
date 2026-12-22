@@ -58,7 +58,7 @@ try {
             "[[schedule]]`nplugin = ""hello""`naction = ""ping""`nevery = ""1h""`n" +
             "[[schedule]]`nplugin = ""inventory-software""`naction = ""collect""`nevery = ""1h""`n" +
             "[[schedule]]`nplugin = ""inventory-hardware""`naction = ""collect""`nevery = ""1h""`n" +
-            "[[schedule]]`nplugin = ""patch-os""`naction = ""scan""`nevery = ""1h""`nparams = { online = false }`n"
+            "[[schedule]]`nplugin = ""patch-os""`naction = ""scan""`nevery = ""1h""`n"
     [IO.File]::WriteAllText("$D\agent.toml", $toml, (New-Object Text.UTF8Encoding $false))
     $A = "$P\qhagent.exe"; $cfg = "$D\agent.toml"; $log = "$D\logs\qhagent.log"
 
@@ -77,7 +77,8 @@ try {
     if ($code -eq 0) { Ok 'installing again updates the service' } else { Ko 'install again' $o }
 
     Write-Host '== plugins run by the service, with a write-restricted SYSTEM token' -ForegroundColor Cyan
-    [void](WaitFor 240 { @(Get-ChildItem "$D\state\spool" -Filter *.json -ErrorAction SilentlyContinue).Count -ge $plugins.Count })
+    # patch-os searches online: it can take minutes
+    [void](WaitFor 480 { @(Get-ChildItem "$D\state\spool" -Filter *.json -ErrorAction SilentlyContinue).Count -ge $plugins.Count })
     $res = @{}
     foreach ($f in @(Get-ChildItem "$D\state\spool" -Filter *.json -ErrorAction SilentlyContinue)) { $j = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json; $res[$j.plugin] = $j }
     foreach ($n in $plugins) {
@@ -85,6 +86,8 @@ try {
         if ($j -and $j.status -eq 'ok') { Ok "$n ok ($([int]([datetime]$j.finished_at - [datetime]$j.started_at).TotalMilliseconds) ms)" }
         else { Ko $n "$($j.status) $($j.error)"; @($j.logs) | Select-Object -Last 5 | ForEach-Object { Write-Host "      $($_.message)" } }
     }
+    $u = $res['patch-os'].output
+    if ($u) { Write-Host "      updates: $($u.summary.total) available, $($u.summary.security) security, reboot required: $($u.reboot.required)" }
     $sw = $res['inventory-software'].output
     if ($sw) {
         $n = @($sw.components | Where-Object { @($_.properties | Where-Object { $_.name -eq 'qh:source' -and $_.value -eq 'registry' }).Count }).Count

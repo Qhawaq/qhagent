@@ -202,6 +202,11 @@ Write-Host "== patch-os" -ForegroundColor Cyan
 # 1) offline scan (last WUA scan, fast) compared with the same search made here + Get-HotFix
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = Envelope (Exe qhagent.exe -c $cfg invoke patch-os scan --params '{\"online\":false}')
+if ($r -and $r.status -eq 'failed' -and $r.error -like '*never searched*') {
+    Ok "offline scan on a host that never searched: says so"
+    Exe qhagent.exe -c $cfg invoke patch-os scan | Out-Null   # online: now there is something to read
+    $r = Envelope (Exe qhagent.exe -c $cfg invoke patch-os scan --params '{\"online\":false}')
+}
 if ($r -and $r.status -eq 'ok' -and $r.output.schema -eq 'qh-patch-scan/1' -and $r.output.manager -eq 'wua') { Ok "offline scan ok ($($sw.ElapsedMilliseconds) ms)" } else { Ko "offline scan" "$($r.status) $($r.error)"; $r = $null }
 if ($r) {
     $ps = $r.output
