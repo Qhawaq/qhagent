@@ -83,6 +83,8 @@ fn base_env() -> Vec<(String, OsString)> {
     ]
     .into_iter()
     .filter_map(|k| Some((k.to_string(), std::env::var_os(k)?)))
+    // Windows' own PowerShell modules only: faster (nothing else to analyse) and predictable
+    .chain(std::env::var("SystemRoot").map(|r| ("PSModulePath".to_string(), format!(r"{r}\System32\WindowsPowerShell\v1.0\Modules").into())))
     .collect();
     #[cfg(not(windows))]
     let env = [

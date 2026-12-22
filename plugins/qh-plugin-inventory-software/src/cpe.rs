@@ -186,6 +186,7 @@ pub const RULES: &[Rule] = &[
             "standard library",
             "development libraries",
             "debug",
+            "conda", // "Miniconda3 py314_26.10.0-0 (Python 3.14.10 64-bit)": the first number is conda's
         ],
         vendor: "python",
         product: "python",
@@ -574,6 +575,7 @@ mod tests {
         assert!(t("GitHub Desktop", "3.4.9").is_none());
         assert!(t("Digital Camera Utility", "1.0").is_none());
         assert!(t("Python Launcher", "3.12.1150.0").is_none());
+        assert!(t("Miniconda3 py314_26.10.0-0 (Python 3.14.10 64-bit)", "py314_26.10.0-0").is_none());
         // reference assemblies / SDK version scheme must not produce runtime CPEs
         assert!(
             t(

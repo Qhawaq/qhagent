@@ -169,13 +169,17 @@ pub struct Child {
     _temp: TempDir,
 }
 
-/// Start `exe` with the restricted token. `env` is the whole environment, TEMP and TMP excluded:
-/// they are set here to a private directory below `temp_root`.
+/// Start `exe` with the restricted token. `env` is the whole environment except the variables
+/// of the temporary directory, set here to a private one below `temp_root`.
 pub fn spawn(exe: &Path, args: &str, mut env: Vec<(String, OsString)>, temp_root: &Path) -> io::Result<Child> {
     let token = restricted_token()?;
     let temp = TempDir::create(temp_root)?;
-    env.retain(|(k, _)| !["TEMP", "TMP"].contains(&k.to_uppercase().as_str()));
-    for k in ["TEMP", "TMP"] {
+    // SystemTemp: a process running as SYSTEM ignores TEMP and TMP (GetTempPath2) and would use
+    // C:\Windows\SystemTemp, closed to this token. PowerShell must create two files there to find out
+    // the script policy of the host: if it cannot, it assumes the strictest one (ConstrainedLanguage).
+    const TEMP_VARS: [&str; 3] = ["TEMP", "TMP", "SystemTemp"];
+    env.retain(|(k, _)| !TEMP_VARS.iter().any(|t| t.eq_ignore_ascii_case(k)));
+    for k in TEMP_VARS {
         env.push((k.into(), temp.0.clone().into()));
     }
     // PowerShell would otherwise try to write its module cache in the profile of the account

@@ -109,7 +109,7 @@ try {
     $o = Run icacls "$P\plugins\qh-plugin-hello.exe" /grant '*S-1-5-32-545:M'
     $o = Run $A -c $cfg service start
     Start-Sleep 2
-    $l = [IO.File]::ReadAllText($log)
+    $l = Get-Content $log -Raw   # the service keeps the file open: Get-Content allows it
     if ($l -match "plugin 'hello' not loaded: .*writable by S-1-5-32-545") { Ok 'plugin that users can change: not loaded' } else { Ko 'insecure plugin' 'no refusal in the log' }
     $o = Run $A -c $cfg audit-verify
     if ($o -match 'audit chain OK') { Ok 'audit chain intact across the restarts' } else { Ko 'audit chain' $o }

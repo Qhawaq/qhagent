@@ -74,6 +74,12 @@ jobs:
         with:
           name: qhagent-windows-x64-unsigned
           path: bin
+      # GitHub's images disable Windows Update; the test needs it as on a normal computer
+      - name: Enable Windows Update
+        shell: powershell
+        run: |
+          Set-Service wuauserv -StartupType Manual
+          Start-Service wuauserv
       - name: Service
         shell: powershell
         run: .\scripts\test-windows-service.ps1 -Bin bin
