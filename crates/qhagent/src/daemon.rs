@@ -2,6 +2,7 @@
 
 use crate::executor::Agent;
 use crate::managed;
+use crate::status::{self, State};
 use crate::transport::Server;
 use crate::util::jitter;
 use chrono::Utc;
@@ -71,6 +72,7 @@ pub async fn run(agent: Arc<Agent>) -> anyhow::Result<()> {
     let server = match &agent.cfg.server {
         Some(sc) => Some(Arc::new(Server::new(sc)?)),
         None => {
+            status::set(State::Local, None);
             tracing::warn!(
                 "no [server] configured: offline mode, results stay in {}",
                 agent.cfg.spool_dir().display()
@@ -103,6 +105,7 @@ pub async fn run(agent: Arc<Agent>) -> anyhow::Result<()> {
                     match srv.heartbeat(&heartbeat(&a)).await {
                         Ok(server_time) => {
                             last_hb = Some(Instant::now());
+                            status::set(State::Active, None);
                             check_skew(&a, server_time, &mut skew_warned);
                             // first successful heartbeat after a change: keep it, and say so at once
                             let t = a.managed.lock().expect("managed").trial.take();
@@ -115,7 +118,11 @@ pub async fn run(agent: Arc<Agent>) -> anyhow::Result<()> {
                                 }
                             }
                         }
-                        Err(e) => tracing::warn!("heartbeat: {e:#}"),
+                        Err(e) => {
+                            tracing::warn!("heartbeat: {e:#}");
+                            let s = if e.is::<crate::transport::Refused>() { State::Refused } else { State::Offline };
+                            status::set(s, Some(format!("{e:#}")));
+                        }
                     }
                 }
                 match srv.jobs(&a.cfg.agent_id).await {

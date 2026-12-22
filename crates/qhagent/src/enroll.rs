@@ -141,6 +141,8 @@ pub async fn enroll(cfg: &Config, token: &str, wait: bool) -> anyhow::Result<boo
     if st.spki_sha256 != mine {
         return Err(Final(format!("the server holds another key for this token ({}): token already used by someone else?", st.spki_sha256)).into());
     }
+    crate::status::set_fingerprint(&mine);
+    tracing::info!(request = st.request_id, fingerprint = %mine, "certificate request received by the server ({})", st.state);
     println!("request #{} sent for {}.\nkey fingerprint (SPKI SHA-256): {mine}\ncompare it with `qh-server enroll pending` before signing.", st.request_id, cfg.agent_id);
     let mut told = false;
     loop {
@@ -156,6 +158,7 @@ pub async fn enroll(cfg: &Config, token: &str, wait: bool) -> anyhow::Result<boo
                 return Ok(false);
             }
             _ => {
+                crate::status::set(crate::status::State::WaitingApproval, None);
                 if !told {
                     println!("waiting for the operator to sign it (Ctrl-C is safe: run again to resume)…");
                     told = true;

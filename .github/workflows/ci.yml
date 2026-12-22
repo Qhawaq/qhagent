@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
   pull_request:
   workflow_dispatch:
 
@@ -87,3 +87,51 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: .\scripts\test-windows.ps1 -Bin bin -Pkg
+
+  # The installer, with the plugins signed by a key made for this run: a release uses the real one.
+  setup:
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: qhagent-windows-x64-unsigned, path: stage/x64 }
+      - uses: actions/download-artifact@v8
+        with: { name: qhagent-windows-x86-unsigned, path: stage/x86 }
+      - name: Sign the plugins with a test key
+        shell: bash
+        run: |
+          mkdir out && cp stage/x64/qhctl.exe out/
+          ./out/qhctl.exe keygen testkey
+          packaging/windows/sign-plugins.sh testkey.key stage ./out/qhctl.exe
+          cp testkey.pub out/plugins.pub && rm testkey.key
+      - name: Build the setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue)[0].FullName }
+          & $iscc /DAppVersion=0.1.0 "/DStage=$PWD\stage" "/O$PWD\out" packaging\windows\qhagent.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qhagent-setup-test
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  setup-test:
+    needs: setup
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: qhagent-setup-test, path: setup }
+      - name: Install, update, register again, remove
+        shell: powershell
+        run: .\scripts\test-setup.ps1 -Setup setup\qhagent-setup-0.1.0.exe -Qhctl setup\qhctl.exe -PluginKey setup\plugins.pub

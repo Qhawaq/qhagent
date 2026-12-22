@@ -186,7 +186,7 @@ pub fn install(config: &Path, start: bool) -> anyhow::Result<()> {
 
 /// The directory holds the private key: closed to everyone but SYSTEM and Administrators. Only a
 /// directory of the agent is changed, never an existing one shared with something else.
-fn prepare_config_dir(dir: &Path) -> anyhow::Result<()> {
+pub fn prepare_config_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
     if dir.file_name().and_then(OsStr::to_str).is_some_and(|n| n.to_ascii_lowercase().starts_with("qhagent")) {
         qh_winsec::protect_dir(dir, "").with_context(|| format!("protecting {}", dir.display()))
@@ -197,11 +197,61 @@ fn prepare_config_dir(dir: &Path) -> anyhow::Result<()> {
     }
 }
 
-pub fn uninstall() -> anyhow::Result<()> {
-    let svc = open(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE, "uninstalling the service")?;
-    stop_and_wait(&svc)?;
-    svc.delete().map_err(|e| explain(e, "deleting the service"))?;
-    println!("service '{NAME}' removed (configuration, key and logs are still there)");
+/// True if the service exists and does not run. Any user may ask.
+pub fn is_stopped() -> bool {
+    open(ServiceAccess::QUERY_STATUS, "status").and_then(|s| Ok(s.query_status()?)).is_ok_and(|s| s.current_state == ServiceState::Stopped)
+}
+
+pub fn uninstall(config: &Path, purge: bool, keep_logs: bool) -> anyhow::Result<()> {
+    match open(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE, "uninstalling the service") {
+        Ok(svc) => {
+            stop_and_wait(&svc)?;
+            svc.delete().map_err(|e| explain(e, "deleting the service"))?;
+            println!("service '{NAME}' removed");
+        }
+        Err(e) if purge => println!("{e:#}"), // files are removed even if the service is already gone
+        Err(e) => return Err(e),
+    }
+    if !purge {
+        println!("configuration, key and logs are still there");
+        return Ok(());
+    }
+    self::purge(&std::path::absolute(config)?, keep_logs)
+}
+
+/// Delete what the agent wrote. By name: anything else in the directory stays.
+fn purge(config: &Path, keep_logs: bool) -> anyhow::Result<()> {
+    let dir = config.parent().filter(|d| d.parent().is_some()).context("configuration directory")?;
+    anyhow::ensure!(
+        dir.file_name().and_then(OsStr::to_str).is_some_and(|n| n.to_ascii_lowercase().starts_with("qhagent")),
+        "{} is not a directory of the agent: remove its files by hand",
+        dir.display()
+    );
+    let mut dirs: Vec<PathBuf> = ["state", "public", "pkg-cache"].iter().map(|n| dir.join(n)).collect();
+    if let Ok(c) = crate::config::Config::load(config)
+        && c.state_dir.join("audit.jsonl").exists()
+    {
+        dirs.push(c.state_dir);
+    }
+    let mut files = crate::activate::identity_files(dir);
+    files.extend(["agent.toml", "pkg-policy.toml", "qhagent-error.txt"].iter().map(|n| dir.join(n)));
+    if !keep_logs {
+        dirs.push(dir.join("logs"));
+    }
+    let mut left = Vec::new();
+    for f in files {
+        if std::fs::remove_file(&f).is_err() && f.exists() {
+            left.push(f);
+        }
+    }
+    for d in dirs {
+        if std::fs::remove_dir_all(&d).is_err() && d.exists() {
+            left.push(d);
+        }
+    }
+    let _ = std::fs::remove_dir(dir); // only if empty
+    anyhow::ensure!(left.is_empty(), "could not delete: {}", left.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    println!("configuration, key and state deleted{}", if keep_logs { "; logs kept" } else { "" });
     Ok(())
 }
 

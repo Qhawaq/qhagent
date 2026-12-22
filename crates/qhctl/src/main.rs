@@ -68,6 +68,27 @@ enum Cmd {
         pubkey: PathBuf,
         file: PathBuf,
     },
+    /// Build an activation code from its parts (normally the server does it)
+    ActivationCode {
+        /// https://server[:port]
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        agent: String,
+        /// File holding the one-time enrollment token
+        #[arg(long)]
+        token_file: PathBuf,
+        /// CA of the server's certificate (PEM)
+        #[arg(long)]
+        ca: PathBuf,
+        /// Public key files
+        #[arg(long = "plugin-key", required = true)]
+        plugin_keys: Vec<PathBuf>,
+        #[arg(long = "job-key")]
+        job_keys: Vec<PathBuf>,
+        #[arg(long = "config-key")]
+        config_keys: Vec<PathBuf>,
+    },
     /// Log in to the server's operator API (device authorization grant, MFA in the browser)
     Login {
         /// Console address, e.g. https://qh-console.example.tech:8443
@@ -306,6 +327,21 @@ fn main() -> Result<()> {
                 }
                 None => println!("{s}"),
             }
+        }
+        Cmd::ActivationCode { url, agent, token_file, ca, plugin_keys, job_keys, config_keys } => {
+            use qh_protocol::activation::Activation;
+            let read = |p: &Path| std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()));
+            let keys = |l: &[PathBuf]| l.iter().map(|p| Ok(read(p)?.trim().to_string())).collect::<Result<Vec<_>>>();
+            let a = Activation {
+                url,
+                agent_id: agent,
+                token: read(&token_file)?.trim().to_string(),
+                ca: Activation::ca_from_pem(&read(&ca)?),
+                plugin_keys: keys(&plugin_keys)?,
+                job_keys: keys(&job_keys)?,
+                config_keys: keys(&config_keys)?,
+            };
+            println!("{}", a.encode()?);
         }
         Cmd::Login { server, ca, open } => operator::login(&server, ca, open)?,
         Cmd::Logout => operator::logout()?,

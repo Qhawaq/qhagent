@@ -12,6 +12,7 @@
 //!
 //! Co-authored by Mariano Mancini (Qhawaq) and Claude (Anthropic).
 
+pub mod activation;
 pub mod config;
 pub mod framing;
 pub mod ipc;

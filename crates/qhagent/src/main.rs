@@ -5,6 +5,7 @@
 //!
 //! Co-authored by Mariano Mancini (Qhawaq) and Claude (Anthropic).
 
+mod activate;
 mod audit;
 mod config;
 mod daemon;
@@ -16,6 +17,7 @@ mod registry;
 mod replay;
 mod runner;
 mod spool;
+mod status;
 mod transport;
 mod util;
 #[cfg(windows)]
@@ -75,6 +77,41 @@ enum Cmd {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Configure a new host with the activation code given by the administrator
+    Activate {
+        /// File holding the code, or - for standard input
+        #[arg(long, conflicts_with = "code")]
+        code_file: Option<PathBuf>,
+        #[arg(long)]
+        code: Option<String>,
+        /// Only check the code: print the computer name and the server it carries, change nothing
+        #[arg(long)]
+        check: bool,
+        /// Register again a computer that is already configured
+        #[arg(long)]
+        replace: bool,
+        /// Proxy to reach the server, e.g. http://proxy.lan:3128
+        #[arg(long)]
+        proxy: Option<String>,
+    },
+    /// What the agent is doing, in plain words (no administrator rights needed)
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// en or it (default: language of the system)
+        #[arg(long)]
+        lang: Option<status::Lang>,
+        /// Wait up to this many seconds for the first contact with the server
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// Write the text to a file (UTF-8 with BOM) instead of the screen
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Show a window (Start menu)
+        #[cfg(windows)]
+        #[arg(long)]
+        window: bool,
+    },
     /// Signed configuration in use, trial, last refusal (core v0.2)
     ConfigStatus,
     /// Windows service (administrator prompt)
@@ -96,7 +133,14 @@ enum ServiceCmd {
         start: bool,
     },
     /// Stop and remove the service; configuration, key and logs stay
-    Uninstall,
+    Uninstall {
+        /// Also delete configuration, key, certificate, state and logs
+        #[arg(long)]
+        purge: bool,
+        /// With --purge: keep the logs
+        #[arg(long, requires = "purge")]
+        keep_logs: bool,
+    },
     Start,
     Stop,
     Status,
@@ -126,6 +170,13 @@ fn init_tracing(level: Option<&str>, file: Option<LogFile>) {
 async fn run_agent(path: &std::path::Path) -> anyhow::Result<()> {
     let mut cfg = config::Config::load(path)?;
     let managed = managed::load(&mut cfg);
+    status::init(&cfg);
+    let r = run_loaded(cfg, managed).await;
+    status::set(status::State::Stopped, r.as_ref().err().map(|e| format!("{e:#}")));
+    r
+}
+
+async fn run_loaded(cfg: config::Config, managed: managed::Managed) -> anyhow::Result<()> {
     enroll_first(&cfg).await?;
     // temporary directories left by plugins killed with the agent
     #[cfg(windows)]
@@ -148,6 +199,9 @@ fn run_until(path: &std::path::Path, stop: impl Future<Output = ()>) -> anyhow::
                 () = &mut stop => Ok(false),
             }
         });
+        if matches!(again, Ok(false)) {
+            status::set(status::State::Stopped, None);
+        }
         // running plugins are killed with their tasks; nothing of the old run may survive
         rt.shutdown_timeout(std::time::Duration::from_secs(10));
         if !again? {
@@ -168,14 +222,22 @@ async fn enroll_first(cfg: &config::Config) -> anyhow::Result<()> {
     let token = std::fs::read_to_string(&tf).with_context(|| format!("no client certificate yet; reading {}", tf.display()))?;
     tracing::info!("no client certificate yet: enrolling with {}", tf.display());
     loop {
-        match enroll::enroll(cfg, &token, true).await {
+        let wait = match enroll::enroll(cfg, &token, true).await {
             Ok(_) => break,
-            Err(e) if e.downcast_ref::<enroll::Final>().is_some() => return Err(e.context("enrollment")),
+            Err(e) if e.downcast_ref::<enroll::Final>().is_some() => {
+                // a new code is needed: stay alive to say so, and ask again now and then in case the
+                // refusal was a mistake on the server
+                tracing::error!("enrollment refused: {e:#}");
+                status::set(status::State::ActivationRefused, Some(format!("{e:#}")));
+                std::time::Duration::from_secs(900)
+            }
             Err(e) => {
                 tracing::warn!("enrollment: {e:#} (retrying)");
-                tokio::time::sleep(sc.enroll_poll.max(std::time::Duration::from_secs(5))).await;
+                status::set(status::State::Connecting, Some(format!("{e:#}")));
+                sc.enroll_poll.max(std::time::Duration::from_secs(5))
             }
-        }
+        };
+        tokio::time::sleep(wait).await;
     }
     let _ = std::fs::remove_file(&tf);
     tracing::info!("enrolled: the agent starts now");
@@ -214,6 +276,45 @@ async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::
     )))
 }
 
+fn show_status(config: &std::path::Path, json: bool, lang: Option<status::Lang>, wait: u64, out: Option<PathBuf>, window: bool) -> anyhow::Result<()> {
+    // an ordinary user cannot read agent.toml: the default place then
+    let state_dir = config::Config::load(config).ok().map(|c| c.state_dir);
+    let p = status::path(config, state_dir.as_deref());
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    let mut st = status::read(&p);
+    while std::time::Instant::now() < end && !st.as_ref().is_ok_and(|s| s.settled()) {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        st = status::read(&p);
+    }
+    let lang = lang.unwrap_or_else(status::Lang::system);
+    let (title, text) = match st {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        Ok(mut s) => {
+            #[cfg(windows)]
+            if win::service::is_stopped() {
+                s.state = status::State::Stopped; // killed, or stopped before it could write
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+                return Ok(());
+            }
+            s.describe(lang)
+        }
+        Err(e) if window || out.is_some() => ("qhagent".to_string(), format!("{e:#}")),
+        Err(e) => return Err(e),
+    };
+    if let Some(o) = out {
+        // BOM and CRLF: read by the installer and by Notepad
+        std::fs::write(&o, format!("\u{feff}{title}\n\n{text}\n").replace('\n', "\r\n")).with_context(|| o.display().to_string())?;
+    } else if window {
+        #[cfg(windows)]
+        win::message_box(&format!("qhagent - {title}"), &text);
+    } else {
+        println!("{title}\n\n{text}");
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if let Cmd::ExampleConfig = cli.cmd {
@@ -221,11 +322,27 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let path = cli.config.unwrap_or_else(config::default_config_path);
+    let cmd = match cli.cmd {
+        Cmd::Activate { code_file, code, check, replace, proxy } => {
+            let a = activate::read_code(code, code_file)?;
+            println!("agent_id={}\nserver={}", a.agent_id, a.server());
+            if !check {
+                activate::activate(&a, &path, &activate::Options { replace, proxy })?;
+                println!("configuration written to {}: start the agent to complete the activation", path.display());
+            }
+            return Ok(());
+        }
+        #[cfg(windows)]
+        Cmd::Status { json, lang, wait, out, window } => return show_status(&path, json, lang, wait, out, window),
+        #[cfg(not(windows))]
+        Cmd::Status { json, lang, wait, out } => return show_status(&path, json, lang, wait, out, false),
+        c => c,
+    };
     #[cfg(windows)]
-    if let Cmd::Service { cmd } = &cli.cmd {
+    if let Cmd::Service { cmd } = &cmd {
         return match cmd {
             ServiceCmd::Install { start } => win::service::install(&path, *start),
-            ServiceCmd::Uninstall => win::service::uninstall(),
+            ServiceCmd::Uninstall { purge, keep_logs } => win::service::uninstall(&path, *purge, *keep_logs),
             ServiceCmd::Start => win::service::start(),
             ServiceCmd::Stop => win::service::stop(),
             ServiceCmd::Status => win::service::print_status(&path),
@@ -235,12 +352,12 @@ fn main() -> anyhow::Result<()> {
     let cfg = config::Config::load(&path)?;
     init_tracing(cfg.log_level.as_deref(), None);
     #[cfg(windows)]
-    if let Cmd::Run = cli.cmd {
+    if let Cmd::Run = cmd {
         return run_until(&path, async {
             let _ = tokio::signal::ctrl_c().await;
         });
     }
-    tokio::runtime::Runtime::new()?.block_on(run_command(cli.cmd, cfg, &path))
+    tokio::runtime::Runtime::new()?.block_on(run_command(cmd, cfg, &path))
 }
 
 async fn run_command(cmd: Cmd, mut cfg: config::Config, path: &std::path::Path) -> anyhow::Result<()> {
@@ -348,7 +465,7 @@ async fn run_command(cmd: Cmd, mut cfg: config::Config, path: &std::path::Path) 
             }
             println!("job keys: {:?}\nconfig keys: {:?}", TrustStore::from_b64_list(&cfg.trust.job_keys)?.ids(), TrustStore::from_b64_list(&cfg.trust.config_keys)?.ids());
         }
-        Cmd::ExampleConfig => unreachable!(),
+        Cmd::ExampleConfig | Cmd::Activate { .. } | Cmd::Status { .. } => unreachable!(),
         #[cfg(windows)]
         Cmd::Service { .. } => unreachable!(),
     }
