@@ -135,25 +135,25 @@ begin
   end;
 end;
 
-{ Run a program without a window. Out = standard output, or the error text when it fails. }
-function RunProgram(const Exe, Params: String; var Out: String): Boolean;
+{ Run a program without a window. Output = standard output, or the error text when it fails. }
+function RunProgram(const Exe, Params: String; var Output: String): Boolean;
 var
   Code: Integer;
   O: TExecOutput;
 begin
-  Out := '';
+  Output := '';
   Result := False;
   try
     Result := ExecAndCaptureOutput(Exe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, O);
     if Result then begin
       Result := Code = 0;
-      if Result then Out := JoinLines(O.StdOut) else Out := JoinLines(O.StdErr);
+      if Result then Output := JoinLines(O.StdOut) else Output := JoinLines(O.StdErr);
     end else
-      Out := SysErrorMessage(Code);
+      Output := SysErrorMessage(Code);
   except
-    Out := GetExceptionMessage;
+    Output := GetExceptionMessage;
   end;
-  Log(Format('%s %s: ok=%d %s', [ExtractFileName(Exe), Params, Ord(Result), Out]));
+  Log(Format('%s %s: ok=%d %s', [ExtractFileName(Exe), Params, Ord(Result), Output]));
 end;
 
 { The code goes through a file: a command line can be read by every user of the computer. }
@@ -281,17 +281,17 @@ end;
 { An update replaces files in use: the service stops first. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Exe, Out: String;
+  Exe, Output: String;
 begin
   Result := '';
   Exe := ExpandConstant('{app}\qhagent.exe');
   if FileExists(Exe) then
-    RunProgram(Exe, 'service stop', Out);   { fails if there is no service: nothing to stop }
+    RunProgram(Exe, 'service stop', Output);   { fails if there is no service: nothing to stop }
 end;
 
 procedure Activate;
 var
-  Exe, Params, Out, F: String;
+  Exe, Params, Output, F: String;
   Lines: TArrayOfString;
 begin
   Exe := ExpandConstant('{app}\qhagent.exe');
@@ -300,18 +300,18 @@ begin
     Params := 'activate --code-file "' + CodeFile + '"';
     if AlreadyConfigured then Params := Params + ' --replace';
     if Proxy <> '' then Params := Params + ' --proxy "' + Proxy + '"';
-    if not RunProgram(Exe, Params, Out) then begin
-      Failure := FmtMessage(CustomMessage('ActivateFailed'), [Out]);
+    if not RunProgram(Exe, Params, Output) then begin
+      Failure := FmtMessage(CustomMessage('ActivateFailed'), [Output]);
       Exit;
     end;
   end;
-  if not RunProgram(Exe, 'service install --start', Out) then begin
-    Failure := FmtMessage(CustomMessage('ServiceFailed'), [Out]);
+  if not RunProgram(Exe, 'service install --start', Output) then begin
+    Failure := FmtMessage(CustomMessage('ServiceFailed'), [Output]);
     Exit;
   end;
   WizardForm.StatusLabel.Caption := CustomMessage('Contacting');
   F := ExpandConstant('{tmp}\status.txt');
-  if RunProgram(Exe, 'status --wait 45 ' + LangParam + ' --out "' + F + '"', Out) and LoadStringsFromFile(F, Lines) then begin
+  if RunProgram(Exe, 'status --wait 45 ' + LangParam + ' --out "' + F + '"', Output) and LoadStringsFromFile(F, Lines) then begin
     StatusText := JoinLines(Lines);
     Log(StatusText);
   end;
@@ -361,11 +361,11 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Params, Out: String;
+  Params, Output: String;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   Params := 'service uninstall --purge';
   if SuppressibleMsgBox(CustomMessage('UninstallLogs'), mbConfirmation, MB_YESNO, IDYES) = IDNO then
     Params := Params + ' --keep-logs';
-  RunProgram(ExpandConstant('{app}\qhagent.exe'), Params, Out);
+  RunProgram(ExpandConstant('{app}\qhagent.exe'), Params, Output);
 end;
