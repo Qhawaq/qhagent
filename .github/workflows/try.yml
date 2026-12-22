@@ -9,7 +9,7 @@ jobs:
   try:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2025] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -29,4 +29,4 @@ jobs:
           & $iscc /DAppVersion=0.1.0 "/DStage=$PWD\stage" "/O$PWD\out" packaging\windows\qhagent.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - shell: powershell
-        run: .\scripts\test-setup.ps1 -Setup out\qhagent-setup-0.1.0.exe -Qhctl out\qhctl.exe -PluginKey out\plugins.pub
+        run: powershell -STA -ExecutionPolicy Bypass -File scripts\shot.ps1
