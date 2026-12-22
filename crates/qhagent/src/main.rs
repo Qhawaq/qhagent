@@ -18,6 +18,8 @@ mod runner;
 mod spool;
 mod transport;
 mod util;
+#[cfg(windows)]
+mod win;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -75,16 +77,115 @@ enum Cmd {
     },
     /// Signed configuration in use, trial, last refusal (core v0.2)
     ConfigStatus,
+    /// Windows service (administrator prompt)
+    #[cfg(windows)]
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
 }
 
-fn init_tracing(level: Option<&str>) {
+#[cfg(windows)]
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Create or update the service (automatic start, account SYSTEM) and protect the
+    /// configuration directory
+    Install {
+        /// Start it at once
+        #[arg(long)]
+        start: bool,
+    },
+    /// Stop and remove the service; configuration, key and logs stay
+    Uninstall,
+    Start,
+    Stop,
+    Status,
+    /// Entry point of the service manager
+    #[command(hide = true)]
+    Run,
+}
+
+#[cfg(windows)]
+type LogFile = &'static win::log::RotatingLog;
+#[cfg(not(windows))]
+type LogFile = std::convert::Infallible;
+
+/// Log to stderr, or to a file for the Windows service.
+fn init_tracing(level: Option<&str>, file: Option<LogFile>) {
     let filter = tracing_subscriber::EnvFilter::try_from_env("QHAGENT_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level.unwrap_or("info")));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .init();
+    let b = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
+    match file {
+        #[cfg(windows)]
+        Some(f) => b.with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
+        _ => b.with_writer(std::io::stderr).init(),
+    }
+}
+
+/// Load the configuration (with the signed one over it) and run the agent until it is told to stop.
+async fn run_agent(path: &std::path::Path) -> anyhow::Result<()> {
+    let mut cfg = config::Config::load(path)?;
+    let managed = managed::load(&mut cfg);
+    enroll_first(&cfg).await?;
+    // temporary directories left by plugins killed with the agent
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir_all(cfg.state_dir.join("tmp"));
+    let agent = build_agent(cfg, managed).await?;
+    daemon::run(agent).await
+}
+
+/// Run the agent until `stop` completes. A change in trial (configuration, certificate) starts it
+/// again from scratch in this same process: on Unix the process is replaced instead.
+#[cfg(windows)]
+fn run_until(path: &std::path::Path, stop: impl Future<Output = ()>) -> anyhow::Result<()> {
+    let mut stop = std::pin::pin!(stop);
+    loop {
+        let rt = tokio::runtime::Runtime::new()?;
+        let again = rt.block_on(async {
+            tokio::select! {
+                r = run_agent(path) => r.map(|()| false),
+                () = managed::restart_requested() => Ok(true),
+                () = &mut stop => Ok(false),
+            }
+        });
+        // running plugins are killed with their tasks; nothing of the old run may survive
+        rt.shutdown_timeout(std::time::Duration::from_secs(10));
+        if !again? {
+            tracing::info!("agent stopped");
+            return Ok(());
+        }
+        tracing::info!("starting again with the new state");
+    }
+}
+
+/// First start of a host installed with an enrollment token: get the certificate first.
+async fn enroll_first(cfg: &config::Config) -> anyhow::Result<()> {
+    let Some(sc) = cfg.server.clone() else { return Ok(()) };
+    if enroll::enrolled(&sc, &cfg.agent_id)? {
+        return Ok(());
+    }
+    let tf = sc.enroll_token_file.clone().context("no client certificate yet and no server.enroll_token_file: run qhagent enroll --token …")?;
+    let token = std::fs::read_to_string(&tf).with_context(|| format!("no client certificate yet; reading {}", tf.display()))?;
+    tracing::info!("no client certificate yet: enrolling with {}", tf.display());
+    loop {
+        match enroll::enroll(cfg, &token, true).await {
+            Ok(_) => break,
+            Err(e) if e.downcast_ref::<enroll::Final>().is_some() => return Err(e.context("enrollment")),
+            Err(e) => {
+                tracing::warn!("enrollment: {e:#} (retrying)");
+                tokio::time::sleep(sc.enroll_poll.max(std::time::Duration::from_secs(5))).await;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tf);
+    tracing::info!("enrolled: the agent starts now");
+    Ok(())
+}
+
+/// A mistyped `state_dir` (`C:\ProgramData`, a shared folder) must not have its permissions replaced.
+#[cfg(windows)]
+fn is_state_dir(d: &std::path::Path) -> bool {
+    d.join("audit.jsonl").exists() || std::fs::read_dir(d).is_ok_and(|mut r| r.next().is_none())
 }
 
 async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::Result<Arc<executor::Agent>> {
@@ -95,6 +196,11 @@ async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&cfg.state_dir, std::fs::Permissions::from_mode(0o711))?;
     }
+    // results, audit and seen jobs: for administrators only
+    #[cfg(windows)]
+    anyhow::ensure!(is_state_dir(&cfg.state_dir), "state_dir {} already holds other files: use an empty directory", cfg.state_dir.display());
+    #[cfg(windows)]
+    qh_winsec::protect_dir(&cfg.state_dir, "").with_context(|| format!("protecting {}", cfg.state_dir.display()))?;
     let audit = audit::Audit::open(&cfg.audit_path())?;
     let plugin_trust =
         TrustStore::from_b64_list(&cfg.trust.plugin_keys).context("trust.plugin_keys")?;
@@ -108,20 +214,40 @@ async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::
     )))
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if let Cmd::ExampleConfig = cli.cmd {
-        print!("{}", config::EXAMPLE);
+        print!("{}", config::example());
         return Ok(());
     }
     let path = cli.config.unwrap_or_else(config::default_config_path);
-    let mut cfg = config::Config::load(&path)?;
-    init_tracing(cfg.log_level.as_deref());
+    #[cfg(windows)]
+    if let Cmd::Service { cmd } = &cli.cmd {
+        return match cmd {
+            ServiceCmd::Install { start } => win::service::install(&path, *start),
+            ServiceCmd::Uninstall => win::service::uninstall(),
+            ServiceCmd::Start => win::service::start(),
+            ServiceCmd::Stop => win::service::stop(),
+            ServiceCmd::Status => win::service::print_status(&path),
+            ServiceCmd::Run => win::service::run(path),
+        };
+    }
+    let cfg = config::Config::load(&path)?;
+    init_tracing(cfg.log_level.as_deref(), None);
+    #[cfg(windows)]
+    if let Cmd::Run = cli.cmd {
+        return run_until(&path, async {
+            let _ = tokio::signal::ctrl_c().await;
+        });
+    }
+    tokio::runtime::Runtime::new()?.block_on(run_command(cli.cmd, cfg, &path))
+}
+
+async fn run_command(cmd: Cmd, mut cfg: config::Config, path: &std::path::Path) -> anyhow::Result<()> {
     // the signed configuration (if any) lies over agent.toml for every command
     let managed = managed::load(&mut cfg);
 
-    match cli.cmd {
+    match cmd {
         Cmd::AuditVerify => {
             let n = audit::verify(&cfg.audit_path())?;
             println!("audit chain OK: {n} entries");
@@ -193,30 +319,7 @@ async fn main() -> anyhow::Result<()> {
                 serde_json::to_string_pretty(&daemon::heartbeat(&agent))?
             );
         }
-        Cmd::Run => {
-            // first start of a host installed with an enrollment token: get the certificate first
-            if let Some(sc) = cfg.server.clone()
-                && !enroll::enrolled(&sc, &cfg.agent_id)?
-            {
-                let tf = sc.enroll_token_file.clone().context("no client certificate yet and no server.enroll_token_file: run qhagent enroll --token …")?;
-                let token = std::fs::read_to_string(&tf).with_context(|| format!("no client certificate yet; reading {}", tf.display()))?;
-                tracing::info!("no client certificate yet: enrolling with {}", tf.display());
-                loop {
-                    match enroll::enroll(&cfg, &token, true).await {
-                        Ok(_) => break,
-                        Err(e) if e.downcast_ref::<enroll::Final>().is_some() => return Err(e.context("enrollment")),
-                        Err(e) => {
-                            tracing::warn!("enrollment: {e:#} (retrying)");
-                            tokio::time::sleep(sc.enroll_poll.max(std::time::Duration::from_secs(5))).await;
-                        }
-                    }
-                }
-                let _ = std::fs::remove_file(&tf);
-                tracing::info!("enrolled: the agent starts now");
-            }
-            let agent = build_agent(cfg, managed).await?;
-            daemon::run(agent).await?;
-        }
+        Cmd::Run => run_agent(path).await?,
         Cmd::Enroll { token, token_file, no_wait } => {
             let token = match (token, token_file.or_else(|| cfg.server.as_ref().and_then(|s| s.enroll_token_file.clone()))) {
                 (Some(t), _) => t,
@@ -224,7 +327,7 @@ async fn main() -> anyhow::Result<()> {
                 (None, None) => anyhow::bail!("give --token or --token-file (or set server.enroll_token_file)"),
             };
             if enroll::enroll(&cfg, &token, !no_wait).await? {
-                println!("enrolled: start or restart the agent (systemctl restart qhagent)");
+                println!("enrolled: start or restart the agent ({})", if cfg!(windows) { "qhagent service start" } else { "systemctl restart qhagent" });
             }
         }
         Cmd::ConfigStatus => {
@@ -246,6 +349,8 @@ async fn main() -> anyhow::Result<()> {
             println!("job keys: {:?}\nconfig keys: {:?}", TrustStore::from_b64_list(&cfg.trust.job_keys)?.ids(), TrustStore::from_b64_list(&cfg.trust.config_keys)?.ids());
         }
         Cmd::ExampleConfig => unreachable!(),
+        #[cfg(windows)]
+        Cmd::Service { .. } => unreachable!(),
     }
     Ok(())
 }

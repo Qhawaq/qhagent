@@ -165,9 +165,9 @@ fn check_secure(p: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Windows: ACL checks are TODO (install under %ProgramFiles%, which is admin-only by default).
-#[cfg(not(unix))]
+/// Windows: owned and writable only by SYSTEM, Administrators, TrustedInstaller or the agent's own
+/// account.
+#[cfg(windows)]
 fn check_secure(p: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(p.exists(), "{} not found", p.display());
-    Ok(())
+    qh_winsec::check_secure(p, true).map_err(|e| anyhow::anyhow!(e))
 }

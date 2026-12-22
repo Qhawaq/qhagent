@@ -11,6 +11,7 @@ members = [
     "plugins/qh-plugin-inventory-hardware",
     "plugins/qh-plugin-patch-os",
     "crates/qh-patch",
+    "crates/qh-winsec",
     "plugins/qh-plugin-patch-os-apply",
     "plugins/qh-plugin-pkg",
 ]
@@ -27,6 +28,7 @@ qh-protocol = { path = "crates/qh-protocol" }
 qh-plugin-sdk = { path = "crates/qh-plugin-sdk" }
 qh-bom = { path = "crates/qh-bom" }
 qh-patch = { path = "crates/qh-patch" }
+qh-winsec = { path = "crates/qh-winsec" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

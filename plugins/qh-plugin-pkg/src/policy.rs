@@ -114,8 +114,12 @@ pub fn check_secure(p: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(unix))]
-pub fn check_secure(_p: &Path) -> Result<(), String> {
-    Ok(()) // Windows: ACLs of ProgramData\qhagent are set by the installer (core v0.2)
+pub fn check_secure(p: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    qh_winsec::check_secure(p, true)?;
+    #[cfg(not(windows))]
+    let _ = p;
+    Ok(())
 }
 
 #[cfg(unix)]

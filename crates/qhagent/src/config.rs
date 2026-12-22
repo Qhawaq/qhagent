@@ -265,7 +265,22 @@ impl Config {
     }
 }
 
-pub const EXAMPLE: &str = r#"# qhagent configuration
+/// The example with the paths of this system (literal strings on Windows: no escapes).
+pub fn example() -> String {
+    if !cfg!(windows) {
+        return EXAMPLE.to_string();
+    }
+    let lines = EXAMPLE.lines().filter(|l| !l.starts_with("unprivileged_user")).map(|l| {
+        let l = l.replace("\"/var/lib/qhagent\"", r"'C:\ProgramData\qhagent\state'").replace("\"/usr/lib/qhagent/plugins\"", r"'C:\Program Files\qhagent\plugins'");
+        match l.split_once("\"/etc/qhagent/") {
+            Some((a, b)) => format!(r"{a}'C:\ProgramData\qhagent\{}", b.replacen('"', "'", 1)),
+            None => l,
+        }
+    });
+    lines.map(|l| l + "\n").collect()
+}
+
+const EXAMPLE: &str = r#"# qhagent configuration
 agent_id = "pc01.site1"            # must equal the CN of client_cert
 # state_dir  = "/var/lib/qhagent"
 # plugin_dir = "/usr/lib/qhagent/plugins"
@@ -302,3 +317,16 @@ action = "ping"
 every = "1h"
 jitter = "5m"
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_is_valid() {
+        let c: Config = toml::from_str(&example()).unwrap();
+        c.validate().unwrap();
+        let ca = c.server.unwrap().ca_cert;
+        assert!(ca.is_absolute() && ca.ends_with("ca.pem"), "{}", ca.display());
+    }
+}

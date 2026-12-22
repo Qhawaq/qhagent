@@ -14,9 +14,10 @@ use qh_protocol::manifest::Privilege;
 use qh_protocol::report::{LogLine, ResultStatus};
 use qh_protocol::rpc::{Kind, RpcMessage};
 use serde_json::Value;
+use std::ffi::OsString;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 const MAX_LOG_LINES: usize = 2000;
@@ -61,10 +62,9 @@ fn push_log(logs: &mut Vec<LogLine>, level: LogLevel, mut message: String) {
 }
 
 /// Minimal environment for the child: nothing inherited except what an OS process needs.
-fn base_env(cmd: &mut Command) {
-    cmd.env_clear();
+fn base_env() -> Vec<(String, OsString)> {
     #[cfg(windows)]
-    let keep: &[&str] = &[
+    let env = [
         "SystemRoot",
         "SystemDrive",
         "windir",
@@ -80,23 +80,68 @@ fn base_env(cmd: &mut Command) {
         "CommonProgramFiles",
         "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE",
-    ];
+    ]
+    .into_iter()
+    .filter_map(|k| Some((k.to_string(), std::env::var_os(k)?)))
+    .collect();
     #[cfg(not(windows))]
-    let keep: &[&str] = &[];
-    for k in keep {
-        if let Ok(v) = std::env::var(k) {
-            cmd.env(k, v);
+    let env = [
+        ("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        ("LANG", "C.UTF-8"),
+        ("LC_ALL", "C.UTF-8"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.into()))
+    .collect();
+    env
+}
+
+/// The plugin process, however it was started.
+enum Child {
+    Plain(tokio::process::Child),
+    #[cfg(windows)]
+    Restricted(crate::win::proc::Child),
+}
+type Output = Option<Box<dyn AsyncRead + Unpin + Send>>;
+
+impl Child {
+    /// (stderr, stdout)
+    fn take_output(&mut self) -> (Output, Output) {
+        fn b<R: AsyncRead + Unpin + Send + 'static>(r: Option<R>) -> Output {
+            r.map(|r| Box::new(r) as _)
+        }
+        match self {
+            Child::Plain(c) => (b(c.stderr.take()), b(c.stdout.take())),
+            #[cfg(windows)]
+            Child::Restricted(c) => (b(c.stderr.take()), b(c.stdout.take())),
         }
     }
-    #[cfg(not(windows))]
-    {
-        cmd.env(
-            "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        );
-        cmd.env("LANG", "C.UTF-8");
-        cmd.env("LC_ALL", "C.UTF-8");
+    async fn wait(&mut self) -> std::io::Result<String> {
+        match self {
+            Child::Plain(c) => c.wait().await.map(|s| s.to_string()),
+            #[cfg(windows)]
+            Child::Restricted(c) => c.wait().await.map(|s| format!("exit code: {s:#x}")),
+        }
     }
+    async fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Child::Plain(c) => c.kill().await,
+            #[cfg(windows)]
+            Child::Restricted(c) => c.kill().await,
+        }
+    }
+}
+
+/// Start the plugin with the privilege its (signed) manifest declares.
+fn start(cfg: &Config, lp: &LoadedPlugin, env: Vec<(String, OsString)>) -> anyhow::Result<Child> {
+    #[cfg(windows)]
+    if lp.manifest.privilege == Privilege::User {
+        return Ok(Child::Restricted(crate::win::proc::spawn(&lp.binary_path, "", env, &cfg.state_dir.join("tmp"))?));
+    }
+    let mut cmd = Command::new(&lp.binary_path);
+    cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    apply_privilege(&mut cmd, cfg, lp)?;
+    Ok(Child::Plain(cmd.spawn()?))
 }
 
 #[cfg(unix)]
@@ -104,11 +149,11 @@ fn apply_privilege(
     cmd: &mut Command,
     cfg: &Config,
     lp: &LoadedPlugin,
-) -> anyhow::Result<Option<u32>> {
+) -> anyhow::Result<()> {
     let am_root = nix::unistd::geteuid().is_root();
     match lp.manifest.privilege {
-        Privilege::Elevated => Ok(None),
-        Privilege::User if !am_root => Ok(None),
+        Privilege::Elevated => Ok(()),
+        Privilege::User if !am_root => Ok(()),
         Privilege::User => {
             let uname = cfg.plugins.unprivileged_user.as_deref().ok_or_else(|| {
                 anyhow::anyhow!("plugin requires privilege=user but plugins.unprivileged_user is not configured (refusing to run it as root)")
@@ -120,28 +165,17 @@ fn apply_privilege(
             cmd.uid(u.uid.as_raw());
             cmd.gid(u.gid.as_raw());
             cmd.current_dir("/");
-            Ok(Some(u.uid.as_raw()))
+            Ok(())
         }
     }
 }
 
 #[cfg(windows)]
-fn apply_privilege(
-    cmd: &mut Command,
-    _cfg: &Config,
-    lp: &LoadedPlugin,
-) -> anyhow::Result<Option<u32>> {
-    // TODO(v0.2): run privilege=user plugins with a restricted token (CreateRestrictedToken) or a
-    // virtual service account. For now they run as the agent's account; this is logged.
+fn apply_privilege(cmd: &mut Command, _cfg: &Config, _lp: &LoadedPlugin) -> anyhow::Result<()> {
+    // elevated plugins only (see `start`): the agent's own account
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
-    if lp.manifest.privilege == Privilege::User {
-        tracing::debug!(
-            "windows: privilege drop not implemented, '{}' runs as agent account",
-            lp.manifest.name
-        );
-    }
-    Ok(None)
+    Ok(())
 }
 
 pub async fn invoke(
@@ -162,37 +196,29 @@ pub async fn invoke(
     let name = lp.manifest.name.clone();
     let rx = hub.register(&token, &name);
 
-    let mut cmd = Command::new(&lp.binary_path);
-    base_env(&mut cmd);
-    cmd.env(qh_protocol::env::IPC_NAME, &hub.name)
-        .env(qh_protocol::env::IPC_KIND, hub.kind)
-        .env(qh_protocol::env::TOKEN, &token)
-        .env(qh_protocol::env::PLUGIN, &name)
-        .env(qh_protocol::env::CONFIG_DIR, &cfg.config_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Err(e) = apply_privilege(&mut cmd, cfg, lp) {
-        hub.unregister(&token);
-        return Outcome::fail(ResultStatus::Rejected, format!("{e:#}"), logs);
-    }
-
-    let mut child = match cmd.spawn() {
+    let mut env = base_env();
+    env.extend(
+        [
+            (qh_protocol::env::IPC_NAME, hub.name.as_str().into()),
+            (qh_protocol::env::IPC_KIND, hub.kind.into()),
+            (qh_protocol::env::TOKEN, token.as_str().into()),
+            (qh_protocol::env::PLUGIN, name.as_str().into()),
+            (qh_protocol::env::CONFIG_DIR, cfg.config_dir.clone().into()),
+        ]
+        .map(|(k, v): (&str, OsString)| (k.to_string(), v)),
+    );
+    let mut child = match start(cfg, lp, env) {
         Ok(c) => c,
         Err(e) => {
             hub.unregister(&token);
-            return Outcome::fail(
-                ResultStatus::Failed,
-                format!("spawn {}: {e}", lp.binary_path.display()),
-                logs,
-            );
+            // Rejected: the required privilege cannot be applied; Failed: the process did not start
+            let status = if e.is::<std::io::Error>() { ResultStatus::Failed } else { ResultStatus::Rejected };
+            return Outcome::fail(status, format!("starting {}: {e:#}", lp.binary_path.display()), logs);
         }
     };
 
     // Capture stdout+stderr (bounded) for diagnostics.
-    let mut se = child.stderr.take();
-    let mut so = child.stdout.take();
+    let (mut se, mut so) = child.take_output();
     // Drain both pipes concurrently (a full pipe would block the plugin); keep only the first
     // STDERR_CAP bytes of each, discard the rest.
     async fn drain<R: tokio::io::AsyncRead + Unpin>(s: Option<&mut R>) -> Vec<u8> {

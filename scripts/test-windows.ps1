@@ -5,9 +5,10 @@
 #   -Faults   disable the Windows Update service and let patch-os-apply repair it (level 1)
 #   -Reset    run the level-2 components reset (DataStore, Download, catroot2 renamed to *.qh-bak-*)
 #   -Install  install the pending security updates through a signed job (no automatic reboot)
+#   -Bin DIR  use the binaries in DIR instead of target\release
 #   -Pkg      pkg plugin with a test MSI built here (installs and removes 'qhagent test package')
 # Co-authored by Mariano Mancini (Qhawaq) and Claude (Anthropic).
-param([switch]$Faults, [switch]$Reset, [switch]$Install, [switch]$Pkg)
+param([switch]$Faults, [switch]$Reset, [switch]$Install, [switch]$Pkg, [string]$Bin)
 $ErrorActionPreference = 'Stop'
 # PowerShell 7.3+ changed native argument quoting; the JSON params below use the classic escaping.
 if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandArgumentPassing = 'Legacy' }
@@ -16,7 +17,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandArgumentPassing = '
 $origEnc = [Console]::OutputEncoding
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $Root = Split-Path -Parent $PSScriptRoot
-$B    = Join-Path $Root 'target\release'
+$B    = if ($Bin) { (Resolve-Path $Bin).Path } else { Join-Path $Root 'target\release' }
 $T    = Join-Path $env:TEMP 'qhtest'
 $script:pass = 0; $script:fail = 0
 function Ok($m)      { $script:pass++; Write-Host "  PASS $m" -ForegroundColor Green }
@@ -419,3 +420,4 @@ if ((Exe qhagent.exe -c $cfg audit-verify) -like '*audit chain OK*') { Ok "audit
 [Console]::OutputEncoding = $origEnc
 Write-Host ""
 Write-Host "RESULT: $script:pass passed, $script:fail failed" -ForegroundColor $(if ($script:fail) { 'Red' } else { 'Green' })
+exit [int]($script:fail -gt 0)

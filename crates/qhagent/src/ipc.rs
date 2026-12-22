@@ -74,7 +74,13 @@ impl Hub {
         let (kind, name, opts) = {
             let _ = run_dir;
             let n = format!("qhagent-{rand}");
-            let opts = ListenerOptions::new().name(to_name("ns", &n)?);
+            // SYSTEM, Administrators and the agent's account; write-restricted plugins also need the
+            // S-1-5-33 entry to write. Remote clients are refused by the library's default.
+            // Authentication is the token, as on Unix.
+            use interprocess::os::windows::{local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor};
+            let me = qh_winsec::current_user_sid()?;
+            let sddl = widestring::U16CString::from_str(format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{me})(A;;GRGW;;;S-1-5-33)"))?;
+            let opts = ListenerOptions::new().name(to_name("ns", &n)?).security_descriptor(SecurityDescriptor::deserialize(&sddl)?);
             ("ns", n, opts)
         };
 

@@ -58,3 +58,26 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  # The real thing: plugins and service on Windows Server, with the binaries built above.
+  windows-system-test:
+    needs: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: qhagent-windows-x64-unsigned
+          path: bin
+      - name: Service
+        shell: powershell
+        run: .\scripts\test-windows-service.ps1 -Bin bin
+      - name: Core and plugins
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: .\scripts\test-windows.ps1 -Bin bin -Pkg

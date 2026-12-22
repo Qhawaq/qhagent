@@ -7,25 +7,26 @@ The **core** contains no domain logic. It handles identity, mutual TLS, verifica
 plugin supervision and auditing. Inventory, patching and packages are **plugins**: separate, signed
 processes that run with the least privilege they need. The agent opens **no listening port**.
 
-> **Status: pre-release (0.1.0).** Linux with apt is tested end to end. On Windows the plugins and
-> an earlier version of the core were tested on Windows 11; the current core (enrollment, renewal,
-> signed configuration) has not been validated there yet, and there is no Windows service or
-> installer. Binaries produced by CI are **not code-signed**.
+> **Status: pre-release (0.1.0).** Linux with apt is tested end to end. On Windows the agent runs as a
+> native service; plugins were tested on Windows 11, while the service and the current core are new
+> and still being validated on real machines. There is no installer yet. Binaries produced by CI are
+> **not code-signed**.
 
 ## What works
 
 | Component | Linux | Windows |
 |---|---|---|
 | Core: signed jobs, plugin isolation, audit, offline queue | Tested (Debian/Ubuntu) | Tested on Windows 11 (earlier core) |
-| Enrollment, certificate renewal, signed configuration, proxy | Tested | Not validated yet |
+| Service | systemd | Native service, being validated |
+| Enrollment, certificate renewal, signed configuration, proxy | Tested | Being validated |
 | `inventory-software`: CycloneDX 1.6 SBOM with purl and CPE | dpkg, rpm, snap, flatpak | Registry, hotfixes, server roles (tested on Windows 11) |
 | `inventory-hardware`: firmware, CPU microcode, disks, NICs, TPM | Tested | Tested on Windows 11 |
 | `patch-os`: available updates, reboot state, diagnosis (read only) | apt tested; dnf supported, not validated | Windows Update, tested on Windows 11 |
 | `patch-os-apply`: install updates, repair a broken update stack | apt tested; dnf not validated | Levels 1 and 2 tested on Windows 11; levels 3 and 4 not tested |
 | `pkg`: install and remove applications | apt tested; dnf not validated | MSI tested on Windows 11; EXE unit tests only |
 
-Intended Windows targets are Windows 10 or later and Windows Server 2016 or later. Windows Server
-has not been tested yet. macOS is not supported.
+Intended Windows targets are Windows 10 or later and Windows Server 2016 or later. CI runs
+the system tests on Windows Server. macOS is not supported.
 
 ## Security model
 
@@ -40,8 +41,11 @@ has not been tested yet. macOS is not supported.
 | Erased traces | Hash-chained audit log (`qhagent audit-verify`) |
 | Network outage | Atomic local queue, sent when the server is reachable again |
 
-Known gaps on Windows: plugins declared as `user` do not run with a reduced token yet, the named pipe
-uses the default DACL plus token authentication, and the ACLs of plugin files are not checked.
+On Windows, plugins declared as `user` run with a **write-restricted token**: all privileges removed,
+and writes refused by the system except in a private temporary directory. They can still read what the
+service can read, which an inventory needs: this protects the integrity of the host, not the
+confidentiality of its data. Plugins declared as `elevated` run as the service account. Files of the
+agent that ordinary users could change are refused, on both systems.
 
 ## Layout
 
@@ -52,6 +56,7 @@ crates/qh-protocol      shared types: IPC, manifests, jobs, reports, configurati
 crates/qh-plugin-sdk    SDK for writing plugins
 crates/qh-bom           CycloneDX model used by the inventory plugins
 crates/qh-patch         update scan and diagnosis, shared by the patch plugins
+crates/qh-winsec        Windows access control: checks and protects the files of the agent
 plugins/                the plugins
 packaging/linux         systemd unit and install script
 examples/               agent.toml, pkg-policy.toml
@@ -102,6 +107,21 @@ A plugin can also run without the core, for debugging:
 target/release/qh-plugin-inventory-software --run collect > bom.json
 ```
 
+## Windows service
+
+Put `qhagent.exe` and the signed plugins in `C:\Program Files\qhagent` and `C:\Program
+Files\qhagent\plugins`, the configuration in `C:\ProgramData\qhagent\agent.toml`, then from an
+administrator prompt:
+
+```powershell
+qhagent service install --start    # automatic start, account SYSTEM; closes the configuration directory to users
+qhagent service status             # state, account, log file
+qhagent service stop
+qhagent service uninstall          # configuration, key and logs stay
+```
+
+The log is `C:\ProgramData\qhagent\logs\qhagent.log` (5 MB, four old files kept).
+
 ## Enrollment
 
 With a server, a new host needs only its `agent_id`, the server address, the CA certificate and a
@@ -126,6 +146,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test-windows.ps1
 ```
 
 The optional switches `-Faults`, `-Reset`, `-Install` and `-Pkg` change the system.
+`scripts\test-windows-service.ps1` installs the service in directories of its own, tests it and removes
+everything; it refuses to run where the qhagent service already exists.
 
 ## Documentation
 

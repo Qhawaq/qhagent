@@ -36,7 +36,7 @@ pub async fn run(agent: Arc<Agent>) -> anyhow::Result<()> {
                     a.audit.record("config.rollback_failed", serde_json::json!({"error": format!("{e:#}")}));
                     return;
                 }
-                managed::restart();
+                managed::restart().await;
             }
         });
     }
@@ -193,7 +193,7 @@ async fn fetch_config(a: &Agent, srv: &Server) -> bool {
             let g = sc.decode_unverified().map(|s| s.generation).unwrap_or(0);
             tracing::info!(generation = g, "new signed configuration installed in trial");
             a.audit.record("config.applying", serde_json::json!({"generation": g, "key_id": sc.key_id}));
-            managed::restart();
+            managed::restart().await;
         }
         Ok(false) => false,
         Err(e) => {
@@ -220,7 +220,7 @@ async fn renewal_loop(a: Arc<Agent>, srv: Arc<Server>) {
                 Ok(true) => {
                     a.audit.record("cert.renewed", serde_json::json!({"cert": sc.client_cert}));
                     match managed::start_cert_trial(&a.cfg) {
-                        Ok(()) => managed::restart(),
+                        Ok(()) => managed::restart().await,
                         Err(e) => tracing::error!("switching to the renewed certificate: {e:#}"),
                     }
                 }

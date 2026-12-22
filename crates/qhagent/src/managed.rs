@@ -63,7 +63,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// Write a file atomically (temporary file + rename), mode 0600 on Unix.
+/// Write a file atomically (temporary file + rename). Mode 0600 becomes, on Windows, a list of its
+/// own for SYSTEM and Administrators.
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> anyhow::Result<()> {
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
@@ -76,9 +77,11 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> anyhow::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(mode);
         }
-        #[cfg(not(unix))]
-        let _ = mode;
         let mut f = o.open(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        #[cfg(windows)]
+        if mode == 0o600 {
+            qh_winsec::protect_file(&tmp).with_context(|| format!("protecting {}", tmp.display()))?; // before the content
+        }
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -262,6 +265,8 @@ pub fn start_cert_trial(cfg: &Config) -> anyhow::Result<()> {
     let sc = cfg.server.as_ref().context("server")?;
     std::fs::copy(&sc.client_cert, old(&sc.client_cert))?;
     std::fs::copy(&sc.client_key, old(&sc.client_key))?;
+    #[cfg(windows)]
+    qh_winsec::protect_file(&old(&sc.client_key))?;
     let trial = Trial { kind: "cert".into(), generation: 0, started_at: Utc::now(), had_previous: true };
     write_atomic(&p(cfg, "managed-trial.json"), &serde_json::to_vec(&trial)?, 0o600)?;
     std::fs::rename(next(&sc.client_key), &sc.client_key)?;
@@ -269,25 +274,35 @@ pub fn start_cert_trial(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Replace this process with a fresh one (same arguments): the new configuration or certificate is
-/// read from scratch, with the same PID under systemd.
-pub fn restart() -> ! {
+/// Start the agent again: the new configuration or certificate is read from scratch.
+/// Unix: this process is replaced by a fresh one (same arguments, same PID under systemd).
+#[cfg(unix)]
+pub async fn restart() -> ! {
+    use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().expect("current executable");
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     tracing::info!("restarting the agent");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let e = std::process::Command::new(&exe).args(&args).exec();
-        tracing::error!("restart failed: {e}");
-        std::process::exit(75);
+    let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
+    tracing::error!("restart failed: {e}; leaving it to the service manager");
+    std::process::exit(75);
+}
+
+/// Windows: the run loop (`run_until`) drops everything and begins again in this same process, so
+/// the service manager does not see a failure. The caller never continues.
+#[cfg(windows)]
+pub async fn restart() -> ! {
+    tracing::info!("restarting the agent");
+    RESTART.notify_one();
+    loop {
+        std::future::pending::<()>().await;
     }
-    #[cfg(not(unix))]
-    {
-        // the service manager starts it again (core v0.2b: Windows service)
-        let _ = (exe, args);
-        std::process::exit(75);
-    }
+}
+
+#[cfg(windows)]
+static RESTART: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+#[cfg(windows)]
+pub async fn restart_requested() {
+    RESTART.notified().await;
 }
 
 #[cfg(test)]
