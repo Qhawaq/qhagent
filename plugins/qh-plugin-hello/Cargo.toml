@@ -4,6 +4,7 @@ description = "Test/diagnostic plugin for qhagent (ping, echo, sleep)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

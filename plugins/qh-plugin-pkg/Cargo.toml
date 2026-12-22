@@ -4,6 +4,7 @@ description = "qhagent plugin (elevated, mutating, signed jobs only): install an
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

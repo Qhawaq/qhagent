@@ -69,10 +69,5 @@ pub struct DetachedSig {
 
 /// OS family of the running binary, in manifest vocabulary.
 pub fn current_os() -> &'static str {
-    match std::env::consts::OS {
-        "linux" => "linux",
-        "windows" => "windows",
-        "macos" => "macos",
-        other => other,
-    }
+    std::env::consts::OS
 }

@@ -4,6 +4,7 @@ description = "Minimal CycloneDX 1.6 JSON model shared by qhagent inventory plug
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

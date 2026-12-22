@@ -167,8 +167,10 @@ impl Policy {
         if p.internal.as_ref().is_some_and(|o| o.apt_sources.is_some()) {
             return Err("apt_sources belongs to [public] only".into());
         }
+        // A Unix path whatever the system reading it: `Path::is_absolute` is false for `/etc/...` on
+        // Windows, where the same policy file must still be accepted (the field is not used there).
         if let Some(s) = p.public.as_ref().and_then(|o| o.apt_sources.as_ref())
-            && !s.is_absolute()
+            && !s.to_string_lossy().starts_with('/')
         {
             return Err("public.apt_sources must be an absolute path".into());
         }

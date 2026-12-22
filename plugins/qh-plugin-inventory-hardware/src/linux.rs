@@ -870,11 +870,6 @@ E:MEMORY_DEVICE_2_SIZE=8589934592\nE:MEMORY_DEVICE_2_SERIAL_NUMBER=00000000\nE:M
             .map(|c| props(c)["qh:hw:class"].clone())
             .collect();
         assert_eq!(classes, ["firmware", "cpu", "disk", "disk", "nic", "tpm"]);
-        std::fs::write(
-            std::env::temp_dir().join("qh-hardware-sample-bom.json"),
-            serde_json::to_vec_pretty(&v).unwrap(),
-        )
-        .unwrap();
         let _ = std::fs::remove_dir_all(&t);
     }
 

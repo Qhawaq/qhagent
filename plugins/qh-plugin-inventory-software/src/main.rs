@@ -382,9 +382,7 @@ mod tests {
     use super::*;
     use winmodel::*;
 
-    /// Builds a realistic Windows Server BOM through the real model code and writes it to
-    /// $TMPDIR/qh-windows-sample-bom.json, so it can be validated against the CycloneDX schema
-    /// on any OS (scripts/validate-bom.py).
+    /// A Windows SBOM built from sample registry data, without a Windows host.
     #[test]
     fn windows_sample_bom() {
         let os = osinfo::WinOs {
@@ -487,8 +485,7 @@ mod tests {
             },
             components: comps,
         };
-        let p = std::env::temp_dir().join("qh-windows-sample-bom.json");
-        std::fs::write(&p, serde_json::to_vec_pretty(&bom).unwrap()).unwrap();
+        assert!(serde_json::to_vec_pretty(&bom).is_ok());
         assert_eq!(bom.components.len(), 8);
     }
 }

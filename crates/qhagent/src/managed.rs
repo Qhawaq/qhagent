@@ -297,7 +297,7 @@ mod tests {
 
     fn base(dir: &Path) -> Config {
         let p = dir.join("agent.toml");
-        std::fs::write(&p, format!("agent_id = \"a1\"\nstate_dir = \"{}\"\nallow_mutating = true\n[trust]\nplugin_keys = [\"{}\"]\njob_keys = []\n[plugins]\nenabled = [\"hello\"]\n[[schedule]]\nplugin = \"hello\"\naction = \"ping\"\nevery = \"1h\"\n",
+        std::fs::write(&p, format!("agent_id = \"a1\"\nstate_dir = '{}'\nallow_mutating = true\n[trust]\nplugin_keys = [\"{}\"]\njob_keys = []\n[plugins]\nenabled = [\"hello\"]\n[[schedule]]\nplugin = \"hello\"\naction = \"ping\"\nevery = \"1h\"\n",
             dir.join("state").display(), qh_protocol::keys::encode_verifying_key(&ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]).verifying_key()))).unwrap();
         Config::load(&p).unwrap()
     }

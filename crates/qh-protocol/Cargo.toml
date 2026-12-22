@@ -4,6 +4,7 @@ description = "Wire protocol shared by qhagent core, plugins, operator tools and
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

@@ -4,6 +4,7 @@ description = "SDK to write qhagent plugins (out-of-process, local socket / name
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [dependencies]

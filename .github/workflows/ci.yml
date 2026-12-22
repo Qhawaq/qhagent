@@ -15,16 +15,19 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pinned: a new compiler or a new lint must not break the build by itself. Update it on purpose.
+  RUST_VERSION: "1.97.0"
+  RUSTUP_TOOLCHAIN: "1.97.0"
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy
-      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo +stable test --workspace --locked
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal --component clippy
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
 
   windows:
     runs-on: windows-2022
@@ -36,10 +39,11 @@ jobs:
           - { arch: x64, target: x86_64-pc-windows-msvc }
           - { arch: x86, target: i686-pc-windows-msvc }
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
-      - run: cargo +stable test --workspace --locked --target ${{ matrix.target }}
-      - run: cargo +stable build --release --workspace --locked --target ${{ matrix.target }}
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal --target ${{ matrix.target }}
+      - run: cargo test --workspace --locked --no-fail-fast --target ${{ matrix.target }}
+      - if: ${{ !cancelled() }}  # a failed test must not hide a build error
+        run: cargo build --release --workspace --locked --target ${{ matrix.target }}
       - name: Collect binaries and checksums
         shell: pwsh
         run: |
@@ -48,7 +52,7 @@ jobs:
           Get-ChildItem dist/*.exe | ForEach-Object {
             "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content -Encoding ascii dist/SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: qhagent-windows-${{ matrix.arch }}-unsigned
           path: dist/
