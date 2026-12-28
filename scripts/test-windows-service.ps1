@@ -131,15 +131,16 @@ try {
     Copy-Item "$B\qh-plugin-pkg.exe" "$P\plugins"
     Run "$B\qhctl.exe" keygen "$K\jobs" | Out-Null
     Run "$B\qhctl.exe" sign-plugin --key "$K\plugins.key" --manifest "$Root\plugins\qh-plugin-pkg\packaging\pkg.manifest.template.json" --binary "windows=$pexe" --dir "$P\plugins" | Out-Null
-    # an EXE installer: /S /D=PATH copies itself there, /noop answers 0 and installs nothing
+    # an EXE installer: /S /D=PATH (last, no quotes, spaces allowed: as NSIS) copies itself there, /noop answers 0 and installs nothing
     [IO.File]::WriteAllText("$q\setup.cs", @"
 using System; using System.IO; using System.Reflection;
 [assembly: AssemblyFileVersion("2.5.1")]
 class Setup { static int Main(string[] a) {
   if (Array.IndexOf(a, "/noop") >= 0) return 0;
   if (Array.IndexOf(a, "/S") < 0) return 2;
-  foreach (string x in a) if (x.StartsWith("/D=")) { Directory.CreateDirectory(Path.GetDirectoryName(x.Substring(3))); File.Copy(Assembly.GetExecutingAssembly().Location, x.Substring(3), true); return 0; }
-  return 3; } }
+  string c = Environment.CommandLine; int i = c.IndexOf("/D="); if (i < 0) return 3;
+  string d = c.Substring(i + 3).Trim(); Directory.CreateDirectory(Path.GetDirectoryName(d));
+  File.Copy(Assembly.GetExecutingAssembly().Location, d, true); return 0; } }
 "@)
     $o = Run "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo "/out:$repo\qhsetup.exe" "$q\setup.cs"
     if ($code -ne 0) { Ko 'test installer' $o }
