@@ -1,7 +1,7 @@
 //! Orchestration, the same for every backend:
 //!
 //! 1. host policy (install: required, fail closed); wait for a running package manager;
-//! 2. state before; requests already satisfied are dropped (`already-installed` / `not-installed`);
+//! 2. state before (not readable → the job fails, nothing changed); requests already satisfied are dropped (`already-installed` / `not-installed`);
 //! 3. public source → enabled for this transaction only; refresh metadata (install);
 //! 4. simulate → plan with origins and reasons → check against the policy. Any violation →
 //!    `rejected`, nothing changed. `dry_run` → `planned`;
@@ -55,7 +55,8 @@ pub trait Backend {
     /// Enable the public sources for this transaction (undone when the backend is dropped).
     fn enable_public(&mut self, policy: &Policy) -> Result<(), String>;
     fn refresh(&mut self) -> Result<String, String>;
-    fn state(&mut self, names: &[String]) -> State;
+    /// What is installed. An error is "could not look": never an empty state.
+    fn state(&mut self, names: &[String]) -> Result<State, String>;
     fn simulate(
         &mut self,
         req: &Request,
@@ -206,7 +207,9 @@ pub fn run(
     // 2. state before; drop what is already satisfied
     ctx.progress(5, "state before");
     let names: Vec<String> = req.packages.iter().map(|s| s.name.clone()).collect();
-    let before = b.state(&names);
+    let before = b.state(&names).map_err(|e| {
+        PluginError::failed(format!("cannot tell what is installed: {e}: nothing changed"))
+    })?;
     let mut targets: Vec<PackageSpec> = Vec::new();
     for s in &req.packages {
         let inst = plan::installed(&before, &s.name, s.arch.as_deref());
@@ -370,12 +373,27 @@ pub fn run(
     }
     ctx.progress(90, "verifying");
     let all: Vec<String> = r.plan.iter().map(|e| e.name.clone()).chain(names).collect();
-    let after = b.state(&all);
+    let (after, unverified) = match b.state(&all) {
+        Ok(s) => (s, None),
+        Err(e) => (State::new(), Some(e)),
+    };
+    if let Some(e) = &unverified {
+        r.warnings.push(format!(
+            "{} ran, but the result could not be verified: {e}",
+            req.action.as_str()
+        ));
+    }
     let mut failed_entries = Vec::new();
+    let mut in_place = BTreeSet::new();
     for e in &r.plan {
         let now = plan::installed(&after, &e.name, e.arch.as_deref());
-        let good = b.entry_ok(e, now);
-        if !good {
+        // no state to compare with: nothing is confirmed, not even a removal
+        if unverified.is_some() {
+            continue;
+        }
+        if b.entry_ok(e, now) {
+            in_place.insert(e.name.clone());
+        } else {
             failed_entries.push(format!(
                 "{} {:?}: expected {}, found {}",
                 e.name,
@@ -409,16 +427,19 @@ pub fn run(
                 Action::Remove => now.is_none(),
             },
         };
-        it.result = match (req.action, good) {
+        it.result = match (req.action, good && unverified.is_none()) {
             (_, false) => ItemResult::Failed,
             (Action::Install, true) => ItemResult::Installed,
             (Action::Remove, true) => ItemResult::Removed,
         };
         if it.result == ItemResult::Failed {
-            it.detail = Some(format!(
-                "state after the run: {}",
-                now.map_or("not installed".to_string(), |v| v.clone())
-            ));
+            it.detail = Some(match &unverified {
+                Some(_) => "state after the run: unknown".into(),
+                None => format!(
+                    "state after the run: {}",
+                    now.map_or("not installed".to_string(), |v| v.clone())
+                ),
+            });
         }
         r.items.push(it);
     }
@@ -450,7 +471,7 @@ pub fn run(
         let from_public: Vec<String> = r
             .plan
             .iter()
-            .filter(|e| !e.op.removes())
+            .filter(|e| !e.op.removes() && in_place.contains(&e.name))
             .filter(|e| {
                 e.origin
                     .as_ref()
@@ -512,6 +533,11 @@ mod tests {
         st: State,
         executed: bool,
         public_enabled: bool,
+        /// The nth look at the state fails (1 = before the run, 2 = after).
+        blind_at: usize,
+        looks: usize,
+        /// The installer says it is fine and installs nothing.
+        noop: bool,
     }
 
     impl Backend for Fake {
@@ -531,8 +557,12 @@ mod tests {
         fn refresh(&mut self) -> Result<String, String> {
             Ok(String::new())
         }
-        fn state(&mut self, _: &[String]) -> State {
-            self.st.clone()
+        fn state(&mut self, _: &[String]) -> Result<State, String> {
+            self.looks += 1;
+            if self.looks == self.blind_at {
+                return Err("blocked".into());
+            }
+            Ok(self.st.clone())
         }
         fn simulate(
             &mut self,
@@ -584,6 +614,9 @@ mod tests {
         }
         fn execute(&mut self, req: &Request, t: &[PackageSpec]) -> (bool, String) {
             self.executed = true;
+            if self.noop {
+                return (true, "done".into());
+            }
             for s in t {
                 if req.action == Action::Remove {
                     self.st.retain(|(n, _), _| n != &s.name);
@@ -610,11 +643,38 @@ mod tests {
             st,
             executed: false,
             public_enabled: false,
+            blind_at: 0,
+            looks: 0,
+            noop: false,
         }
     }
 
     fn pol() -> Result<Option<Policy>, String> {
         Ok(Some(Policy::parse("[internal]\napt_uris = [\"http://i/r\"]\n[public]\napt_uris = [\"http://p/u\"]\napt_sources = \"/x.sources\"\n").unwrap()))
+    }
+
+    #[test]
+    fn unknown_state_and_failed_install() {
+        let ctx = Ctx::standalone();
+        let req = |v| parse(Action::Install, &v).unwrap();
+        // state before not readable: nothing planned, downloaded or run, not even in a dry run
+        for dry in [true, false] {
+            let mut b = Fake { blind_at: 1, ..fake() };
+            let e = run(&ctx, &mut b, &req(json!({"packages": ["app"], "dry_run": dry})), pol(), ("h", "a")).unwrap_err();
+            assert!(e.message.contains("nothing changed") && !b.executed, "{}", e.message);
+        }
+        // state after not readable: neither an installation nor a removal is confirmed
+        let mut b = Fake { blind_at: 2, ..fake() };
+        let r = run(&ctx, &mut b, &req(json!({"packages": ["app"]})), pol(), ("h", "a")).unwrap();
+        assert_eq!((r.outcome, r.items[0].detail.as_deref()), (Outcome::Failed, Some("state after the run: unknown")));
+        assert!(r.warnings[0].contains("could not be verified"));
+        let mut b = Fake { blind_at: 2, ..fake() };
+        let rm = parse(Action::Remove, &json!({"packages": ["htop"]})).unwrap();
+        assert_eq!(run(&ctx, &mut b, &rm, pol(), ("h", "a")).unwrap().outcome, Outcome::Failed);
+        // exit code 0 but nothing installed: failed, and no "installed from the public source"
+        let mut b = Fake { noop: true, ..fake() };
+        let r = run(&ctx, &mut b, &req(json!({"packages": ["pub"], "source": "public"})), pol(), ("h", "a")).unwrap();
+        assert_eq!((r.outcome, r.findings.len()), (Outcome::Failed, 0));
     }
 
     #[test]

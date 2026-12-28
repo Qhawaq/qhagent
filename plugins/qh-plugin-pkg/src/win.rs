@@ -13,6 +13,8 @@
 //! * Exit codes: success codes (default 0), reboot codes (default 3010, 1641), 1618 (another
 //!   installation running) → wait 30 s and retry within `busy_wait_secs`; 1605 on removal =
 //!   already absent. The result is decided by detecting again, not by the exit code alone.
+//! * Detection and download use the Windows API (`winapi.rs`), not PowerShell. If the state cannot
+//!   be read the job stops before anything is downloaded or run.
 //! * MSIX: in the contract, not supported in this version (rejected).
 //!
 //! Everything but the `live` module is pure and unit-tested on every OS.
@@ -20,9 +22,7 @@
 use crate::params::Action;
 use crate::policy::is_abs_win_path;
 use qh_protocol::pkg::{InstallerKind, PackageSpec, WinDetect, WinInstaller};
-use serde_json::{Value, json};
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 pub const DEFAULT_REBOOT_CODES: &[i32] = &[3010, 1641];
 pub const BUSY: i32 = 1618;
@@ -264,102 +264,68 @@ pub struct Detected {
     pub quiet_uninstall: Option<String>,
 }
 
-/// Single-quoted PowerShell literal.
-pub fn psq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+/// One Uninstall entry of the registry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Entry {
+    pub key: String,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub uninstall: Option<String>,
+    pub quiet_uninstall: Option<String>,
+    pub msi: bool,
+    /// The entry exists but could not be read, and why.
+    pub unreadable: Option<String>,
 }
 
-/// One PowerShell call that evaluates every detection rule. The rules travel base64-encoded:
-/// nothing from the job is spliced into the script text.
-pub fn detect_script(specs: &[&PackageSpec]) -> String {
-    use base64::Engine;
-    let rules: Vec<Value> = specs
-        .iter()
-        .filter_map(|s| {
-            let mut v = serde_json::to_value(s.detect.as_ref()?).ok()?;
-            v.as_object_mut()?.insert("name".into(), json!(s.name));
-            Some(v)
-        })
-        .collect();
-    let b64 = base64::engine::general_purpose::STANDARD
-        .encode(serde_json::to_vec(&rules).unwrap_or_default());
-    format!(
-        r#"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'; $WarningPreference = 'SilentlyContinue'; $ProgressPreference = 'SilentlyContinue'
-$rules = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')) | ConvertFrom-Json)
-$roots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
-$entries = @(foreach ($r in $roots) {{ if (Test-Path $r) {{ Get-ChildItem $r -ErrorAction SilentlyContinue | ForEach-Object {{
-  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
-  if ($p) {{ [pscustomobject]@{{ key = $_.PSChildName; name = [string]$p.DisplayName; version = [string]$p.DisplayVersion;
-    uninstall = [string]$p.UninstallString; quiet = [string]$p.QuietUninstallString; msi = ($p.WindowsInstaller -eq 1) }} }} }} }} }})
-function Ver($v) {{ try {{ [version]$v }} catch {{ [version]'0.0' }} }}
-$out = @(foreach ($x in $rules) {{
-  $o = [ordered]@{{ name = $x.name; found = $false; version = $null; product_code = $null; uninstall = $null; quiet_uninstall = $null }}
-  $e = $null
-  if ($x.type -eq 'msi-product-code') {{ $e = $entries | Where-Object {{ $_.key -eq $x.code }} | Select-Object -First 1; if ($e) {{ $o.product_code = $x.code }} }}
-  elseif ($x.type -eq 'uninstall') {{
-    $e = @($entries | Where-Object {{ $_.name -eq $x.display_name }}) | Sort-Object {{ Ver $_.version }} -Descending | Select-Object -First 1
-    if ($e -and $e.msi -and $e.key -match '^\{{[0-9A-Fa-f-]{{36}}\}}$') {{ $o.product_code = $e.key }}
-  }}
-  elseif ($x.type -eq 'file') {{
-    if (Test-Path -LiteralPath $x.path -PathType Leaf) {{
-      $vi = (Get-Item -LiteralPath $x.path).VersionInfo
-      $o.found = $true; $o.version = $(if ($vi.FileVersionRaw) {{ $vi.FileVersionRaw.ToString() }} else {{ [string]$vi.FileVersion }})
-    }}
-  }}
-  if ($e) {{ $o.found = $true; $o.version = $e.version; $o.uninstall = $e.uninstall; $o.quiet_uninstall = $e.quiet }}
-  $o
-}})
-ConvertTo-Json -InputObject $out -Compress -Depth 3
-"#
-    )
+fn is_guid(s: &str) -> bool {
+    s.len() == 38
+        && s.starts_with('{')
+        && s.ends_with('}')
+        && s[1..37].bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
-pub fn parse_detect(out: &str) -> Result<HashMap<String, Detected>, String> {
-    // the script prints one compressed array (or object) on its last line; anything before it
-    // (warnings, a BOM) is ignored. qh_patch's json_payload only knows objects.
-    let v: Value = out
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .rev()
-        .map(|l| l.trim().trim_start_matches('\u{feff}'))
-        .filter(|l| l.starts_with('[') || l.starts_with('{'))
-        .find_map(|l| serde_json::from_str(l).ok())
-        .or_else(|| serde_json::from_str(qh_patch::common::json_payload(out)).ok())
-        .ok_or_else(|| {
-            format!(
-                "detection output is not JSON: {}",
-                out.chars().take(200).collect::<String>()
-            )
-        })?;
-    let list = match v {
-        Value::Array(a) => a,
-        Value::Null => Vec::new(),
-        o => vec![o],
+/// Apply a detection rule. An error means "could not look", never "not installed".
+pub fn detect(
+    rule: &WinDetect,
+    entries: &[Entry],
+    file_version: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Detected, String> {
+    let (e, code) = match rule {
+        WinDetect::File { path, .. } => {
+            let version = file_version(path)?;
+            return Ok(Detected {
+                found: version.is_some(),
+                version: version.filter(|v| v != PRESENT),
+                ..Default::default()
+            });
+        }
+        WinDetect::MsiProductCode { code } => {
+            let e = entries.iter().find(|e| e.key.eq_ignore_ascii_case(code));
+            if let Some(why) = e.and_then(|e| e.unreadable.as_ref()) {
+                return Err(format!("registry entry {code}: {why}"));
+            }
+            (e, e.map(|_| code.clone()))
+        }
+        WinDetect::Uninstall { display_name, .. } => {
+            let want = display_name.trim().to_lowercase();
+            // several entries with the same name: the newest; same version: the first (64-bit)
+            let e = entries
+                .iter()
+                .filter(|e| e.name.as_ref().is_some_and(|n| n.to_lowercase() == want))
+                .reduce(|a, b| {
+                    let v = |e: &Entry| e.version.clone().unwrap_or_default();
+                    if ver_cmp(&v(b), &v(a)) == Ordering::Greater { b } else { a }
+                });
+            (e, e.filter(|e| e.msi && is_guid(&e.key)).map(|e| e.key.clone()))
+        }
     };
-    let s = |x: &Value, k: &str| {
-        x.get(k)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(String::from)
-    };
-    let mut m = HashMap::new();
-    for x in &list {
-        let Some(name) = s(x, "name") else { continue };
-        m.insert(
-            name,
-            Detected {
-                found: x.get("found").and_then(Value::as_bool).unwrap_or(false),
-                version: s(x, "version"),
-                product_code: s(x, "product_code"),
-                uninstall: s(x, "uninstall"),
-                quiet_uninstall: s(x, "quiet_uninstall"),
-            },
-        );
-    }
-    Ok(m)
+    Ok(e.map_or_else(Detected::default, |e| Detected {
+        found: true,
+        version: e.version.clone(),
+        product_code: code,
+        uninstall: e.uninstall.clone(),
+        quiet_uninstall: e.quiet_uninstall.clone(),
+    }))
 }
 
 // ---------------------------------------------------------------- commands
@@ -495,31 +461,14 @@ pub fn ext(kind: InstallerKind) -> &'static str {
     }
 }
 
-pub fn download_script(url: &str, dst: &str) -> String {
-    format!(
-        r#"
-$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
-try {{ [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13 }} catch {{ [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }}
-Invoke-WebRequest -Uri {} -OutFile {} -UseBasicParsing -MaximumRedirection 5
-'ok'
-"#,
-        psq(url),
-        psq(dst)
-    )
-}
-
-pub const BUSY_SCRIPT: &str = r#"try { $m = [Threading.Mutex]::OpenExisting('Global\_MSIExecute'); $m.Dispose(); 'busy' } catch { 'free' }"#;
-
-pub fn sha256_file(p: &std::path::Path) -> Result<String, String> {
+pub fn sha256_file(p: &std::path::Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -537,7 +486,9 @@ pub mod live {
     use crate::plan::{Facts, Kind, State};
     use crate::policy::Policy;
     use crate::run::{Backend, SimError};
+    use crate::winapi;
     use qh_protocol::pkg::{Op, PlanEntry, Reason, Rule};
+    use std::collections::HashMap;
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -545,10 +496,6 @@ pub mod live {
     fn sys32(exe: &str) -> String {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         format!(r"{root}\System32\{exe}")
-    }
-
-    fn ps(script: &str) -> Result<String, String> {
-        qh_patch::wincollect::run_script(script)
     }
 
     pub struct Windows {
@@ -619,10 +566,11 @@ pub mod live {
             let _ = std::fs::remove_file(&dst);
             match (&i.url, &i.path) {
                 (Some(u), _) => {
-                    ps(&download_script(u, &dst.to_string_lossy())).map_err(|e| {
+                    winapi::download(u, &dst).map_err(|e| {
+                        let _ = std::fs::remove_file(&dst);
                         fail(
                             Rule::NotFound,
-                            format!("{}: download of {u} failed: {}", s.name, e.trim()),
+                            format!("{}: download of {u} failed: {e}", s.name),
                         )
                     })?;
                 }
@@ -641,7 +589,8 @@ pub mod live {
                     ));
                 }
             }
-            let got = sha256_file(&dst).map_err(|e| fail(Rule::Integrity, e))?;
+            let got = sha256_file(&dst)
+                .map_err(|e| fail(Rule::Integrity, winapi::file_error(&dst, &e)))?;
             if got != want {
                 let _ = std::fs::remove_file(&dst);
                 return Err(fail(
@@ -700,10 +649,18 @@ pub mod live {
                         .unwrap_or_default();
                     match sha256_file(&path) {
                         Ok(h) if h == want => {}
-                        other => {
+                        Ok(h) => {
                             log.push_str(&format!(
-                                "{}: installer changed after verification ({other:?}): not run\n",
+                                "{}: installer changed after verification (SHA-256 {h}): not run\n",
                                 s.name
+                            ));
+                            return false;
+                        }
+                        Err(e) => {
+                            log.push_str(&format!(
+                                "{}: installer not run: {}\n",
+                                s.name,
+                                winapi::file_error(&path, &e)
                             ));
                             return false;
                         }
@@ -808,7 +765,7 @@ pub mod live {
                 .is_some_and(|s| super::satisfied(s, now))
         }
         fn busy(&self) -> bool {
-            ps(BUSY_SCRIPT).map(|o| o.trim() == "busy").unwrap_or(false)
+            winapi::msi_busy()
         }
         fn enable_public(&mut self, _policy: &Policy) -> Result<(), String> {
             Ok(()) // the installer location comes from the job; the policy decides if it is allowed
@@ -816,31 +773,22 @@ pub mod live {
         fn refresh(&mut self) -> Result<String, String> {
             Ok(String::new())
         }
-        fn state(&mut self, names: &[String]) -> State {
-            let specs: Vec<&PackageSpec> = self
-                .specs
-                .values()
-                .filter(|s| names.contains(&s.name))
-                .collect();
+        fn state(&mut self, names: &[String]) -> Result<State, String> {
             let mut st = State::new();
-            if specs.is_empty() {
-                return st;
-            }
-            match ps(&detect_script(&specs)).and_then(|o| parse_detect(&o)) {
-                Ok(m) => {
-                    for (n, d) in m {
-                        if d.found {
-                            st.insert(
-                                (n.clone(), String::new()),
-                                d.version.clone().unwrap_or_else(|| PRESENT.into()),
-                            );
-                        }
-                        self.detected.insert(n, d);
-                    }
+            let entries = winapi::uninstall_entries()?;
+            for s in self.specs.values().filter(|s| names.contains(&s.name)) {
+                let Some(rule) = &s.detect else { continue };
+                let d = detect(rule, &entries, &winapi::file_version)
+                    .map_err(|e| format!("{}: {e}", s.name))?;
+                if d.found {
+                    st.insert(
+                        (s.name.clone(), String::new()),
+                        d.version.clone().unwrap_or_else(|| PRESENT.into()),
+                    );
                 }
-                Err(e) => eprintln!("pkg: detection failed: {e}"),
+                self.detected.insert(s.name.clone(), d);
             }
-            st
+            Ok(st)
         }
         fn simulate(
             &mut self,
@@ -963,6 +911,7 @@ pub mod live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     fn spec(v: serde_json::Value) -> PackageSpec {
         serde_json::from_value(v).unwrap()
@@ -1088,35 +1037,40 @@ mod tests {
 
     #[test]
     fn detection() {
-        let a = spec(
-            json!({"name": "7zip", "detect": {"type": "msi-product-code", "code": "{23170F69-40C1-2702-2409-000001000000}"}}),
-        );
-        let sc = detect_script(&[&a]);
-        assert!(!sc.contains("23170F69"), "rules travel base64-encoded");
-        use base64::Engine;
-        let b64 = sc
-            .split("FromBase64String('")
-            .nth(1)
-            .unwrap()
-            .split('\'')
-            .next()
-            .unwrap();
-        let rules: Value = serde_json::from_slice(
-            &base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(rules[0]["type"], "msi-product-code");
-        assert_eq!(rules[0]["name"], "7zip");
-        let out = "WARNING: x\r\n[{\"name\":\"7zip\",\"found\":true,\"version\":\"24.09.00.0\",\"product_code\":\"{23170F69-40C1-2702-2409-000001000000}\",\"uninstall\":\"MsiExec.exe /X{23170F69-40C1-2702-2409-000001000000}\",\"quiet_uninstall\":\"\"},{\"name\":\"npp\",\"found\":false,\"version\":null}]\r\n";
-        let m = parse_detect(out).unwrap();
-        assert_eq!(m["7zip"].version.as_deref(), Some("24.09.00.0"));
-        assert!(m["7zip"].quiet_uninstall.is_none() && !m["npp"].found);
-        let one = parse_detect("{\"name\":\"a\",\"found\":true,\"version\":\"1.0\"}").unwrap();
-        assert!(one["a"].found);
-        assert!(parse_detect("\u{feff}[]").unwrap().is_empty());
-        assert!(parse_detect("garbage").is_err());
+        let code = "{23170F69-40C1-2702-2409-000001000000}";
+        let e = |key: &str, name: &str, version: &str, msi| Entry {
+            key: key.into(),
+            name: Some(name.into()),
+            version: Some(version.into()),
+            uninstall: Some("u.exe".into()),
+            msi,
+            ..Default::default()
+        };
+        let list = [
+            e("app", "My App", "9.0", false),
+            e("app2", "my app", "10.0", false),
+            e(&code.to_lowercase(), "7-Zip 24.09 (x64 edition)", "24.09.00.0", true),
+            Entry { key: "{LOCKED}".into(), unreadable: Some("denied".into()), ..Default::default() },
+        ];
+        let rule = |v: Value| serde_json::from_value::<WinDetect>(v).unwrap();
+        let none = |_: &str| Ok(None);
+        let d = detect(&rule(json!({"type": "msi-product-code", "code": code})), &list, &none).unwrap();
+        assert_eq!((d.version.as_deref(), d.product_code.as_deref()), (Some("24.09.00.0"), Some(code)));
+        // by name: any case, the newest entry; the product code only for MSI
+        let by_name = |n: &str| detect(&rule(json!({"type": "uninstall", "display_name": n})), &list, &none).unwrap();
+        assert_eq!((by_name("MY APP").version.as_deref(), by_name("MY APP").product_code), (Some("10.0"), None));
+        assert!(by_name("7-zip 24.09 (x64 edition)").product_code.is_some());
+        assert!(!by_name("My").found);
+        // could not look is not "not installed"
+        assert!(detect(&rule(json!({"type": "msi-product-code", "code": "{LOCKED}"})), &list, &none).unwrap_err().contains("denied"));
+        let file = rule(json!({"type": "file", "path": "C:\\a.exe"}));
+        assert!(detect(&file, &[], &|_| Err("denied".into())).is_err());
+        assert!(!detect(&file, &[], &none).unwrap().found);
+        assert_eq!(detect(&file, &[], &|_| Ok(Some("26.6.0.0".into()))).unwrap().version.as_deref(), Some("26.6.0.0"));
+        let plain = detect(&file, &[], &|_| Ok(Some(PRESENT.into()))).unwrap();
+        assert!(plain.found && plain.version.is_none());
+        // 7-Zip: "26.06" in the job, 26.6.0.0 in the file
+        assert_eq!(ver_cmp("26.6.0.0", "26.06"), Ordering::Equal);
     }
 
     #[test]
@@ -1192,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn hashing_and_scripts() {
+    fn hashing() {
         let p = std::env::temp_dir().join(format!("qhpkg-sha-{}", std::process::id()));
         std::fs::write(&p, b"abc").unwrap();
         assert_eq!(
@@ -1200,7 +1154,5 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         std::fs::remove_file(&p).unwrap();
-        let s = download_script("https://r/it's.msi", "C:\\c\\a.msi");
-        assert!(s.contains("-Uri 'https://r/it''s.msi'"));
     }
 }

@@ -7,7 +7,7 @@ The **core** contains no domain logic. It handles identity, mutual TLS, verifica
 plugin supervision and auditing. Inventory, patching and packages are **plugins**: separate, signed
 processes that run with the least privilege they need. The agent opens **no listening port**.
 
-> **Status: pre-release (0.1.0).** Tested end to end on Linux with apt, and on Windows 11, Windows
+> **Status: pre-release (0.1.1).** Tested end to end on Linux with apt, and on Windows 11, Windows
 > Server 2022 and 2025. The installer is new. Windows programs are **not code-signed** yet, so Windows
 > warns before running them.
 

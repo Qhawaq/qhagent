@@ -362,9 +362,9 @@ impl Backend for Linux {
         })
     }
 
-    fn state(&mut self, names: &[String]) -> State {
+    fn state(&mut self, names: &[String]) -> Result<State, String> {
         if names.is_empty() {
-            return State::new();
+            return Ok(State::new());
         }
         let mut uniq: Vec<&str> = names.iter().map(String::as_str).collect();
         uniq.sort();
@@ -378,9 +378,10 @@ impl Backend for Linux {
                 ];
                 a.extend(uniq);
                 // exit 1 when some names are unknown: the known ones are still printed
-                run_combined(DPKG_QUERY, &a, &[])
-                    .map(|(_, o)| plan::parse_dpkg_query(&o))
-                    .unwrap_or_default()
+                match run_combined(DPKG_QUERY, &a, &[])? {
+                    (0 | 1, o) => Ok(plan::parse_dpkg_query(&o)),
+                    (c, o) => Err(format!("dpkg-query exit {c}: {}", o.trim())),
+                }
             }
             Mgr::Dnf(_) => {
                 let mut a = vec![
@@ -389,9 +390,7 @@ impl Backend for Linux {
                     "%{NAME}\t%{ARCH}\t%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n",
                 ];
                 a.extend(uniq);
-                run_combined(RPM, &a, &[])
-                    .map(|(_, o)| plan::parse_rpm_query(&o))
-                    .unwrap_or_default()
+                run_combined(RPM, &a, &[]).map(|(_, o)| plan::parse_rpm_query(&o))
             }
         }
     }

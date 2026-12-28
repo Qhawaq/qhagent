@@ -21,7 +21,7 @@ pub struct LoadedPlugin {
 impl LoadedPlugin {
     /// Re-hash the binary right before spawning it (it may have changed since load).
     pub fn verify_binary(&self) -> anyhow::Result<()> {
-        let bytes = std::fs::read(&self.binary_path)?;
+        let bytes = read_binary(&self.binary_path)?;
         let h = sha256_hex(&bytes);
         anyhow::ensure!(
             h == self.binary_sha256,
@@ -33,9 +33,29 @@ impl LoadedPlugin {
     }
 }
 
+/// Read a plugin program. Antivirus programs quarantine unknown programs: say so, or the operator
+/// only sees "file not found".
+fn read_binary(p: &Path) -> anyhow::Result<Vec<u8>> {
+    std::fs::read(p).map_err(|e| {
+        // 225, 226: ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED
+        let hint = if e.kind() == std::io::ErrorKind::NotFound {
+            MISSING
+        } else if cfg!(windows) && matches!(e.raw_os_error(), Some(225 | 226)) {
+            ": blocked by the antivirus"
+        } else {
+            ""
+        };
+        anyhow::anyhow!("{}: {e}{hint}", p.display())
+    })
+}
+
+pub const MISSING: &str = ": the program of the plugin is missing, perhaps removed by the antivirus (check its quarantine), restore it or install qhagent again";
+
 #[derive(Debug, Default)]
 pub struct Registry {
     pub plugins: BTreeMap<String, LoadedPlugin>,
+    /// Enabled plugins that were not loaded, and why.
+    pub refused: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -57,6 +77,7 @@ impl Registry {
                         "plugin.rejected",
                         json!({"plugin": name, "reason": format!("{e:#}")}),
                     );
+                    reg.refused.insert(name.clone(), format!("{e:#}"));
                 }
             }
         }
@@ -123,6 +144,7 @@ fn load_one(cfg: &Config, trust: &TrustStore, name: &str) -> anyhow::Result<Load
         "binary must be a plain file name"
     );
     let bin = dir.join(&bin_name);
+    anyhow::ensure!(bin.try_exists().unwrap_or(true), "{}{MISSING}", bin.display());
     if !cfg.plugins.insecure_skip_permission_check {
         check_secure(&bin)?;
     }
@@ -132,7 +154,7 @@ fn load_one(cfg: &Config, trust: &TrustStore, name: &str) -> anyhow::Result<Load
         .with_context(|| format!("manifest has no binary_sha256 for {os}"))?
         .to_lowercase();
     let actual =
-        sha256_hex(&std::fs::read(&bin).with_context(|| format!("reading {}", bin.display()))?);
+        sha256_hex(&read_binary(&bin)?);
     anyhow::ensure!(
         actual == expected,
         "binary hash mismatch: manifest {expected}, file {actual}"
@@ -170,4 +192,16 @@ fn check_secure(p: &Path) -> anyhow::Result<()> {
 #[cfg(windows)]
 fn check_secure(p: &Path) -> anyhow::Result<()> {
     qh_winsec::check_secure(p, true).map_err(|e| anyhow::anyhow!(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_program_is_named() {
+        let p = std::env::temp_dir().join("qh-no-such-plugin.exe");
+        let e = read_binary(&p).unwrap_err().to_string();
+        assert!(e.contains("qh-no-such-plugin.exe") && e.contains("antivirus"), "{e}");
+    }
 }

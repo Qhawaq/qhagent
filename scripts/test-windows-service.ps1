@@ -2,6 +2,8 @@
 # Run from an ELEVATED prompt in the project root, after: cargo build --release --workspace
 #   powershell -ExecutionPolicy Bypass -File .\scripts\test-windows-service.ps1 [-Bin DIR]
 # It refuses to run if the qhagent service already exists: a real installation is never touched.
+# It ends with pkg jobs run as SYSTEM without a console, like the service does: a test program made
+# here is installed in the test directory, and 7-Zip is downloaded (not installed) from GitHub.
 # It uses its own directories (qhagent-test in Program Files and ProgramData) and removes them.
 # Co-authored by Mariano Mancini (Qhawaq) and Claude (Anthropic).
 param([string]$Bin, [switch]$Keep)
@@ -13,6 +15,7 @@ $P    = Join-Path $env:ProgramFiles 'qhagent-test'
 $D    = Join-Path $env:ProgramData 'qhagent-test'
 $Bad  = Join-Path $env:SystemDrive '\qhagent-insecure-test'
 $K    = Join-Path $env:TEMP 'qh-service-keys'
+$Task = 'qhagent-test-pkg'
 $script:pass = 0; $script:fail = 0
 function Ok($m)     { $script:pass++; Write-Host "  PASS $m" -ForegroundColor Green }
 function Ko($m, $w) { $script:fail++; Write-Host "  FAIL $m ($w)" -ForegroundColor Red }
@@ -37,7 +40,7 @@ $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]:
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this from an administrator prompt' }
 if (Get-Service qhagent -ErrorAction SilentlyContinue) { throw 'The qhagent service already exists on this computer: test not run' }
 $plugins = 'hello', 'inventory-software', 'inventory-hardware', 'patch-os'
-foreach ($e in @('qhagent', 'qhctl') + ($plugins | ForEach-Object { "qh-plugin-$_" })) {
+foreach ($e in @('qhagent', 'qhctl', 'qh-plugin-pkg') + ($plugins | ForEach-Object { "qh-plugin-$_" })) {
     if (-not (Test-Path "$B\$e.exe")) { throw "Missing $B\$e.exe" }
 }
 $os = Get-CimInstance Win32_OperatingSystem
@@ -121,8 +124,66 @@ try {
     $o = Run $A -c $cfg service uninstall
     if ($code -eq 0 -and (WaitFor 10 { -not (Get-Service qhagent -ErrorAction SilentlyContinue) })) { Ok 'service removed' } else { Ko 'uninstall' $o }
     if ((Test-Path $cfg) -and -not (Get-Process qhagent -ErrorAction SilentlyContinue)) { Ok 'no process left, configuration kept' } else { Ko 'after the removal' 'process still running or configuration lost' }
+
+    Write-Host '== pkg jobs as SYSTEM, without a console' -ForegroundColor Cyan
+    $q = "$P\pkg"; $repo = "$q\repo"; $prog = "$P\app\qhtest.exe"; $pexe = "$P\plugins\qh-plugin-pkg.exe"
+    New-Item -ItemType Directory -Force $repo | Out-Null
+    Copy-Item "$B\qh-plugin-pkg.exe" "$P\plugins"
+    Run "$B\qhctl.exe" keygen "$K\jobs" | Out-Null
+    Run "$B\qhctl.exe" sign-plugin --key "$K\plugins.key" --manifest "$Root\plugins\qh-plugin-pkg\packaging\pkg.manifest.template.json" --binary "windows=$pexe" --dir "$P\plugins" | Out-Null
+    # an EXE installer: /S /D=PATH copies itself there, /noop answers 0 and installs nothing
+    [IO.File]::WriteAllText("$q\setup.cs", @"
+using System; using System.IO; using System.Reflection;
+[assembly: AssemblyFileVersion("2.5.1")]
+class Setup { static int Main(string[] a) {
+  if (Array.IndexOf(a, "/noop") >= 0) return 0;
+  if (Array.IndexOf(a, "/S") < 0) return 2;
+  foreach (string x in a) if (x.StartsWith("/D=")) { Directory.CreateDirectory(Path.GetDirectoryName(x.Substring(3))); File.Copy(Assembly.GetExecutingAssembly().Location, x.Substring(3), true); return 0; }
+  return 3; } }
+"@)
+    $o = Run "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo "/out:$repo\qhsetup.exe" "$q\setup.cs"
+    if ($code -ne 0) { Ko 'test installer' $o }
+    $sha = (Get-FileHash "$repo\qhsetup.exe" -Algorithm SHA256).Hash.ToLower()
+    $gh = 'https://github.com/ip7z/7zip/releases/download/'
+    [IO.File]::WriteAllText("$q\pkg-policy.toml", "[internal]`nwin_sources = ['$repo\', '$gh']`n")
+    [IO.File]::WriteAllText("$q\agent.toml", "agent_id = ""test01.site1""`nstate_dir = '$D\state-pkg'`nplugin_dir = '$P\plugins'`nallow_mutating = true`n" +
+        "[trust]`nplugin_keys = [""$((Get-Content "$K\plugins.pub" -Raw).Trim())""]`njob_keys = [""$((Get-Content "$K\jobs.pub" -Raw).Trim())""]`n" +
+        "[plugins]`nenabled = [""pkg""]`nallowed_capabilities = [""fs.read"", ""fs.write"", ""proc.exec"", ""registry.read"", ""net.outbound"", ""pkg.install"", ""pkg.remove"", ""system.reboot""]`n")
+    $script:jn = 0
+    function SystemJob($params) {
+        $script:jn++; $f = "$q\job$($script:jn).json"; $out = "$q\out$($script:jn).json"
+        [IO.File]::WriteAllText("$f.params", ($params | ConvertTo-Json -Compress -Depth 10))
+        Run "$B\qhctl.exe" sign-job --key "$K\jobs.key" --agent test01.site1 --plugin pkg --action install --params "@$f.params" --ttl 1h --out $f | Out-Null
+        $act = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/c `"`"$A`" -c `"$q\agent.toml`" apply-job `"$f`" > `"$out`" 2> `"$out.err`" & echo done > `"$out.done`"`""
+        Register-ScheduledTask -TaskName $Task -Action $act -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -RunLevel Highest) -Force | Out-Null
+        Start-ScheduledTask -TaskName $Task
+        if (-not (WaitFor 180 { Test-Path "$out.done" })) { Write-Host '      no answer in 180 s' }
+        try { $r = [IO.File]::ReadAllText($out) | ConvertFrom-Json } catch { $r = $null }
+        if (-not $r) { Write-Host "      $(Get-Content "$out.err" -Raw -ErrorAction SilentlyContinue)" }
+        return $r
+    }
+    function Show($r) { "$($r.status) $($r.error) $($r.output.outcome) $(@($r.output.violations | ForEach-Object { "$($_.rule): $($_.detail)" }) -join '; ') $(@($r.logs | ForEach-Object { $_.message }) -join ' | ')" }
+    function Setup($a) { [ordered]@{ name = 'qhtest'; version = '2.5.1'; installer = [ordered]@{ path = "$repo\qhsetup.exe"; sha256 = $sha; kind = 'exe'; args = @($a) }; detect = [ordered]@{ type = 'file'; path = $prog } } }
+    function Zip($url) { [ordered]@{ packages = @([ordered]@{ name = '7zip'; version = '26.06'; installer = [ordered]@{ url = $url; sha256 = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'; kind = 'exe'; args = @('/S') }; detect = [ordered]@{ type = 'file'; path = "$P\no\7z.exe" } }); dry_run = $true } }
+
+    $r = SystemJob ([ordered]@{ packages = @(Setup @('/S', "/D=$prog")); dry_run = $true })
+    if ($r.status -eq 'ok' -and $r.output.outcome -eq 'planned' -and $r.output.plan[0].op -eq 'install' -and -not (Test-Path $prog)) { Ok 'dry run of an EXE installer: planned, nothing installed' } else { Ko 'dry run' (Show $r) }
+    $r = SystemJob ([ordered]@{ packages = @(Setup @('/noop')) })
+    if ($r.status -eq 'failed' -and $r.output.outcome -eq 'failed' -and $r.error -like '*found not installed*') { Ok 'installer that answers 0 and installs nothing: job failed, report kept' } else { Ko 'false success' (Show $r) }
+    $r = SystemJob ([ordered]@{ packages = @(Setup @('/S', "/D=$prog")) })
+    if ($r.status -eq 'ok' -and $r.output.outcome -eq 'ok' -and $r.output.items[0].after -eq '2.5.1.0' -and (Test-Path $prog)) { Ok 'EXE installed, version read from the file' } else { Ko 'install' (Show $r) }
+    $r = SystemJob ([ordered]@{ packages = @(Setup @('/S', "/D=$prog")) })
+    if ($r.status -eq 'ok' -and $r.output.outcome -eq 'nothing-to-do') { Ok 'install again: nothing to do' } else { Ko 'install again' (Show $r) }
+    $r = SystemJob (Zip "${gh}26.06/7z2606-x64.exe")
+    if ($r.status -eq 'ok' -and $r.output.outcome -eq 'planned') { Ok "https download with redirect, SHA-256 verified ($($r.output.duration_ms) ms)" } else { Ko 'https download' (Show $r) }
+    $r = SystemJob (Zip "${gh}26.06/no-such-file.exe")
+    if ($r.output.outcome -eq 'rejected' -and "$($r.output.violations[0].detail)" -like '*HTTP 404*') { Ok 'https download of a missing file: refused with the reason' } else { Ko 'https 404' (Show $r) }
+    Remove-Item $pexe -Force
+    $r = SystemJob ([ordered]@{ packages = @(Setup @('/S', "/D=$prog")) })
+    if ($r.status -eq 'rejected' -and $r.error -like '*qh-plugin-pkg.exe*antivirus*') { Ok 'program of the plugin missing: refused, naming file and antivirus' } else { Ko 'missing plugin' (Show $r) }
 } finally {
     if ($script:fail -and (Test-Path "$D\logs\qhagent.log")) { Write-Host '--- service log (last 40 lines)'; Get-Content "$D\logs\qhagent.log" -Tail 40 | ForEach-Object { Write-Host $_.Substring(0, [Math]::Min(400, $_.Length)) } }
+    Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
     if (Get-Service qhagent -ErrorAction SilentlyContinue) { Run "$P\qhagent.exe" -c "$D\agent.toml" service uninstall | Out-Null }
     if (-not $Keep) { foreach ($x in $P, $D, $Bad, $K) { if (Test-Path $x) { Remove-Item -Recurse -Force $x -ErrorAction SilentlyContinue } } }
 }

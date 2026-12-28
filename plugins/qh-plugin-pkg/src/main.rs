@@ -29,6 +29,8 @@ mod run;
 // the Windows backend's pure parts are unit-tested on every OS
 #[cfg_attr(not(windows), allow(dead_code))]
 mod win;
+#[cfg(windows)]
+mod winapi;
 
 use qh_plugin_sdk::{Ctx, Plugin, PluginError};
 use serde_json::Value;

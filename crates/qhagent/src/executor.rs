@@ -118,7 +118,10 @@ impl Agent {
                 job_id,
                 plugin,
                 action,
-                format!("plugin '{plugin}' not loaded"),
+                match self.registry.refused.get(plugin) {
+                    Some(why) => format!("plugin '{plugin}' not loaded: {why}"),
+                    None => format!("plugin '{plugin}' not loaded"),
+                },
             );
         };
         let Some(spec) = lp.manifest.action(action) else {
@@ -188,6 +191,14 @@ impl Agent {
             out.status = ResultStatus::Failed;
             out.error = Some(format!("output validation: {e}"));
             out.output = Value::Null;
+        }
+        // the plugin did its part, the change did not succeed: the job must not look fine
+        if out.status == ResultStatus::Ok
+            && spec.mutating
+            && let Some(e) = failed_outcome(&out.output)
+        {
+            out.status = ResultStatus::Failed;
+            out.error = Some(e);
         }
         self.audit.record(
             "task.end",
@@ -273,6 +284,23 @@ impl Agent {
     }
 }
 
+/// Report of an action that changes the system with `"outcome": "failed"`: the error to show. The
+/// report itself is kept.
+fn failed_outcome(o: &Value) -> Option<String> {
+    if o.get("outcome").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    let mut why: Vec<&str> = o["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if why.is_empty() {
+        why = o["items"].as_array().into_iter().flatten().filter_map(|i| i["detail"].as_str()).collect();
+    }
+    let mut e = "outcome: failed".to_string();
+    if !why.is_empty() {
+        e.push_str(&format!(" ({})", why.join("; ")));
+    }
+    Some(e.chars().take(1000).collect())
+}
+
 fn validate_output(format: &str, v: &Value) -> Result<(), String> {
     if let Some(ver) = format.strip_prefix("cyclonedx-") {
         if v.get("bomFormat").and_then(Value::as_str) != Some("CycloneDX") {
@@ -300,4 +328,21 @@ fn unverified_job(sj: &SignedJob) -> Option<(uuid::Uuid, String, String)> {
     let id = v.get("job_id")?.as_str()?.parse().ok()?;
     let short = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(64).collect()).unwrap_or_default();
     Some((id, short("plugin"), short("action")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_changes_are_failures() {
+        let e = failed_outcome(&json!({"outcome": "failed", "warnings": ["a", "b"]})).unwrap();
+        assert_eq!(e, "outcome: failed (a; b)");
+        let e = failed_outcome(&json!({"outcome": "failed", "items": [{"detail": "x"}, {}]})).unwrap();
+        assert_eq!(e, "outcome: failed (x)");
+        assert_eq!(failed_outcome(&json!({"outcome": "failed"})).unwrap(), "outcome: failed");
+        for o in [json!({"outcome": "ok"}), json!({"outcome": "planned"}), json!({"pong": true}), Value::Null] {
+            assert!(failed_outcome(&o).is_none());
+        }
+    }
 }

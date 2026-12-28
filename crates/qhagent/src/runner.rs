@@ -365,6 +365,12 @@ pub async fn invoke(
     }
     let d = diag.await.unwrap_or_default();
     let mut outcome = outcome;
+    if outcome.status == ResultStatus::Failed
+        && !lp.binary_path.try_exists().unwrap_or(true)
+        && let Some(e) = &mut outcome.error
+    {
+        e.push_str(crate::registry::MISSING); // stopped and removed while it was running
+    }
     if !d.trim().is_empty() {
         push_log(
             &mut outcome.logs,
