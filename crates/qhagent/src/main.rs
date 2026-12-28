@@ -177,6 +177,7 @@ async fn run_agent(path: &std::path::Path) -> anyhow::Result<()> {
 }
 
 async fn run_loaded(cfg: config::Config, managed: managed::Managed) -> anyhow::Result<()> {
+    prepare_state(&cfg)?; // before the enrollment, which can wait for days
     enroll_first(&cfg).await?;
     // temporary directories left by plugins killed with the agent
     #[cfg(windows)]
@@ -250,7 +251,8 @@ fn is_state_dir(d: &std::path::Path) -> bool {
     d.join("audit.jsonl").exists() || std::fs::read_dir(d).is_ok_and(|mut r| r.next().is_none())
 }
 
-async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::Result<Arc<executor::Agent>> {
+/// Create the state directory and close it to everyone but the administrators.
+fn prepare_state(cfg: &config::Config) -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.state_dir)
         .with_context(|| format!("creating {}", cfg.state_dir.display()))?;
     #[cfg(unix)]
@@ -263,6 +265,11 @@ async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::
     anyhow::ensure!(is_state_dir(&cfg.state_dir), "state_dir {} already holds other files: use an empty directory", cfg.state_dir.display());
     #[cfg(windows)]
     qh_winsec::protect_dir(&cfg.state_dir, "").with_context(|| format!("protecting {}", cfg.state_dir.display()))?;
+    Ok(())
+}
+
+async fn build_agent(cfg: config::Config, managed: managed::Managed) -> anyhow::Result<Arc<executor::Agent>> {
+    prepare_state(&cfg)?;
     let audit = audit::Audit::open(&cfg.audit_path())?;
     let plugin_trust =
         TrustStore::from_b64_list(&cfg.trust.plugin_keys).context("trust.plugin_keys")?;

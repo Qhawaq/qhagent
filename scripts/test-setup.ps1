@@ -84,7 +84,9 @@ try {
     foreach ($f in 'agent.toml', 'agent.key', 'state') { & icacls "$Data\$f" /grant "*$($id.Identity.User.Value):F" | Out-Null }
     $c = Setup 'update' @()
     if ($c -eq 0 -and (State) -eq 'Running' -and (Get-FileHash "$Data\agent.key").Hash -eq $k1) { Ok 'update without a code: running, same key' } else { Ko 'update' "exit code $c, service $(State)" }
-    $mine = @('agent.toml', 'agent.key', 'state' | Where-Object { (& $sid "$Data\$_") -contains $id.Identity.User.Value })
+    $old = { @('agent.toml', 'agent.key', 'state' | Where-Object { (& $sid "$Data\$_") -contains $id.Identity.User.Value }) }
+    [void](WaitFor 15 { (& $old).Count -eq 0 })   # the service closes the state directory when it starts
+    $mine = @(& $old)
     if ($mine.Count -eq 0) { Ok 'update closes the files that earlier versions left open to the installing account' } else { Ko 'old access kept' ($mine -join ', ') }
     New-Code 'test02.site1' "$W\code2.txt"
     $c = Setup 'again' @("/CODEFILE=""$W\code2.txt""")
