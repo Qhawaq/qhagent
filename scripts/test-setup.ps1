@@ -67,18 +67,25 @@ try {
     $users = 'S-1-5-32-545'
     $sid = { param($p) @((Get-Acl -LiteralPath $p).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }) }
     if ((& $sid "$Data\public\status.json") -contains $users) { Ok 'users can read the status' } else { Ko 'status ACL' ((& $sid "$Data\public\status.json") -join ' ') }
-    $open = @('agent.toml', 'agent.key', 'enroll.token' | Where-Object { @(& $sid "$Data\$_" | Where-Object { @('S-1-5-18', 'S-1-5-32-544', $id.Identity.User.Value) -notcontains $_ }).Count })
-    if ($open.Count -eq 0) { Ok 'configuration, key and token closed to users' } else { Ko 'open files' ($open -join ', ') }
+    $open = @('agent.toml', 'agent.key', 'enroll.token' | Where-Object { @(& $sid "$Data\$_" | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_ }).Count })
+    if ($open.Count -eq 0) { Ok 'configuration, key and token: SYSTEM and Administrators only' } else { Ko 'open files' ($open -join ', ') }
     $out = Agent plugins
     $missing = @('inventory-software', 'inventory-hardware', 'patch-os' | Where-Object { $out -notmatch "(?m)^$_ " })
     if ($missing.Count -eq 0) { Ok 'plugins of the setup accepted (signature and permissions)' } else { Ko 'plugins' "$($missing -join ', '): $out" }
+    # that command loads the agent from an administrator's account: it must not leave it in the lists
+    $mine = @('.', 'agent.toml', 'state', 'state\audit.jsonl' | Where-Object { (& $sid "$Data\$_") -contains $id.Identity.User.Value })
+    if ($mine.Count -eq 0) { Ok 'commands of an administrator leave no access to his account' } else { Ko 'account in the lists' ($mine -join ', ') }
     $lnk = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*qhagent*.lnk')
     if ($lnk.Count -eq 1) { Ok "Start menu: $($lnk[0].BaseName)" } else { Ko 'Start menu' "$($lnk.Count) entries" }
 
     Write-Host '== update and new registration' -ForegroundColor Cyan
     $k1 = (Get-FileHash "$Data\agent.key").Hash
+    # what versions before 0.1.2 left behind
+    foreach ($f in 'agent.toml', 'agent.key', 'state') { & icacls "$Data\$f" /grant "*$($id.Identity.User.Value):F" | Out-Null }
     $c = Setup 'update' @()
     if ($c -eq 0 -and (State) -eq 'Running' -and (Get-FileHash "$Data\agent.key").Hash -eq $k1) { Ok 'update without a code: running, same key' } else { Ko 'update' "exit code $c, service $(State)" }
+    $mine = @('agent.toml', 'agent.key', 'state' | Where-Object { (& $sid "$Data\$_") -contains $id.Identity.User.Value })
+    if ($mine.Count -eq 0) { Ok 'update closes the files that earlier versions left open to the installing account' } else { Ko 'old access kept' ($mine -join ', ') }
     New-Code 'test02.site1' "$W\code2.txt"
     $c = Setup 'again' @("/CODEFILE=""$W\code2.txt""")
     $new = WaitFor 30 { (Status).agent_id -eq 'test02.site1' -and (Test-Path "$Data\agent.key") }

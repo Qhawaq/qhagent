@@ -13,6 +13,7 @@
 //!    "dry_run": false}
 //! `remove`
 //!   {"packages": ["htop"], "purge": false, "autoremove": false,
+//!    "ignore_dependents": false,             // Windows: remove although other software uses it
 //!    "max_extra_removals": 0, "allow_removals": [], "reboot": …, "busy_wait_secs": 600,
 //!    "dry_run": false}
 //!

@@ -47,6 +47,8 @@ pub struct Request {
     pub max_extra_removals: usize,
     /// Packages the job accepts to see removed although it did not ask for them.
     pub allow_removals: Vec<String>,
+    /// Remove, Windows: go on although other software declares that it uses the package.
+    pub ignore_dependents: bool,
     pub reboot: Reboot,
     pub reboot_delay_secs: u64,
     pub busy_wait_secs: u64,
@@ -67,6 +69,7 @@ impl Request {
             autoremove: false,
             max_extra_removals: 0,
             allow_removals: Vec::new(),
+            ignore_dependents: false,
             reboot: Reboot::Never,
             reboot_delay_secs: 300,
             busy_wait_secs: 600,
@@ -193,7 +196,7 @@ pub fn parse(action: Action, v: &Value) -> Result<Request, PluginError> {
             k.as_str(),
             "source" | "refresh" | "upgrade" | "allow_downgrade" | "install_recommends"
         );
-        let remove_only = matches!(k.as_str(), "purge" | "autoremove");
+        let remove_only = matches!(k.as_str(), "purge" | "autoremove" | "ignore_dependents");
         if (install_only && action != Action::Install) || (remove_only && action != Action::Remove)
         {
             return Err(bad(format!("{k}: not a parameter of {}", action.as_str())));
@@ -216,6 +219,8 @@ pub fn parse(action: Action, v: &Value) -> Result<Request, PluginError> {
             "install_recommends" => r.install_recommends = Some(boolean(val, k)?),
             "purge" => r.purge = boolean(val, k)?,
             "autoremove" => r.autoremove = boolean(val, k)?,
+            "ignore_dependents" if cfg!(windows) => r.ignore_dependents = boolean(val, k)?,
+            "ignore_dependents" => return Err(bad("ignore_dependents: Windows only (allow_removals here)")),
             "max_extra_removals" => r.max_extra_removals = uint(val, k, 0, 100)? as usize,
             "allow_removals" => r.allow_removals = names(val, k)?,
             "reboot" => {
@@ -293,6 +298,7 @@ mod tests {
             json!({"packages": [{"name": "htop", "version": "1"}]}),
             json!({"packages": ["htop"], "source": "public"}),
             json!({"packages": ["htop"], "upgrade": true}),
+            json!({"packages": ["htop"], "ignore_dependents": true}),
             json!({"packages": ["htop"], "allow_removals": ["x y"]}),
             json!({"packages": ["htop"], "max_extra_removals": 1000}),
         ] {

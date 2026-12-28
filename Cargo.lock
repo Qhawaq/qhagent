@@ -1105,14 +1105,14 @@ dependencies = [
 
 [[package]]
 name = "qh-bom"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "qh-patch"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-hello"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gethostname",
  "qh-plugin-sdk",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-inventory-hardware"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-inventory-software"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-patch-os"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "qh-patch",
  "qh-plugin-sdk",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-patch-os-apply"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "qh-patch",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-pkg"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "hex",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-sdk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "interprocess",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "qh-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1224,14 +1224,14 @@ dependencies = [
 
 [[package]]
 name = "qh-winsec"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "qhagent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "qhctl"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

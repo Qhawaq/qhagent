@@ -325,7 +325,7 @@ $r = Envelope (Exe qhagent.exe -c $cfg invoke pkg install --params '{\"packages\
 if ($r -and $r.status -eq 'rejected') { Ok "pkg install from local CLI rejected" } else { Ko "pkg from CLI" "$($r.status)" }
 Remove-Item "$T\pkg-policy.toml" -ErrorAction SilentlyContinue
 $r = PkgJob 'install' ([ordered]@{ packages = @($dummy) })
-if ($r -and $r.output.outcome -eq 'rejected' -and (Rules $r.output) -eq 'policy') { Ok "install without host policy refused (fail closed)" } else { Ko "no policy" "$($r.status) $($r.error) $($r.output.outcome) $(Rules $r.output)" }
+if ($r -and $r.status -eq 'rejected' -and $r.output.outcome -eq 'rejected' -and (Rules $r.output) -eq 'policy') { Ok "install without host policy refused (fail closed)" } else { Ko "no policy" "$($r.status) $($r.error) $($r.output.outcome) $(Rules $r.output)" }
 $bad = [ordered]@{ name = 'qhtest'; installer = [ordered]@{ url = 'http://repo.invalid/qhtest.msi'; sha256 = ('ab' * 32); kind = 'msi' }; detect = $dummy.detect }
 $r = PkgJob 'install' ([ordered]@{ packages = @($bad) })
 if ($r -and $r.status -eq 'failed' -and $r.error -like '*https*') { Ok "installer over plain http rejected" } else { Ko "http installer" "$($r.status) $($r.error)" }
@@ -413,8 +413,14 @@ if ($Pkg) {
     if ($r.output.outcome -eq 'rejected' -and (Rules $r.output) -eq 'origin-not-allowed') { Ok "public location with source internal: rejected" } else { Ko "public/internal" "$($r.output.outcome) $(Rules $r.output)" }
     $r = PkgJob 'install' ([ordered]@{ packages = @(Spec "$T\public\qhtest-1.0.0.msi" $byCode); source = 'public' })
     if ($r.output.outcome -eq 'ok' -and $r.output.emergency -and @($r.output.findings).Count -eq 1 -and (& $installed)) { Ok "emergency install from the public location (finding reported)" } else { Ko "public install" "$($r.output.outcome) $(Rules $r.output)" }
-    $r = PkgJob 'remove' ([ordered]@{ packages = @([ordered]@{ name = 'qhtest'; detect = $byName }) })
-    if ($r.output.outcome -eq 'ok' -and -not (& $installed)) { Ok "removed through the Uninstall entry (MSI product found by name)" } else { Ko "remove by name" "$($r.output.outcome) $(Rules $r.output)"; $r.output.log_tail | ForEach-Object { Write-Host "      $_" } }
+    # another product declares that it uses the package, as Visual Studio does with .NET
+    $dep = 'HKLM:\SOFTWARE\Classes\Installer\Dependencies\qhagent-test'
+    New-Item -Force "$dep\Dependents\other-product" | Out-Null; Set-Item $dep $PC
+    $r = PkgJob 'remove' ([ordered]@{ packages = @([ordered]@{ name = 'qhtest'; detect = $byName }); dry_run = $true })
+    if ($r.status -eq 'rejected' -and $r.error -like '*used by other-product*ignore_dependents*' -and (& $installed)) { Ok "package used by another product: removal refused already in the dry run" } else { Ko "dependents" "$($r.status) $($r.error) $($r.output.outcome)" }
+    $r = PkgJob 'remove' ([ordered]@{ packages = @([ordered]@{ name = 'qhtest'; detect = $byName }); ignore_dependents = $true })
+    Remove-Item -Recurse -Force $dep
+    if ($r.output.outcome -eq 'ok' -and -not (& $installed)) { Ok "removed through the Uninstall entry, with ignore_dependents" } else { Ko "remove by name" "$($r.output.outcome) $(Rules $r.output)"; $r.output.log_tail | ForEach-Object { Write-Host "      $_" } }
     if (& $installed) { Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/x $PC /qn /norestart" -Wait }
 }
 Toml $false $false

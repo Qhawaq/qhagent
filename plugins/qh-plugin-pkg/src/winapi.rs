@@ -84,6 +84,57 @@ fn dword(k: &Key, name: &str) -> Option<u32> {
     (e == ERROR_SUCCESS).then_some(v)
 }
 
+fn subkeys(k: &Key) -> Result<Vec<String>, u32> {
+    let mut out = Vec::new();
+    for i in 0.. {
+        let mut name = [0u16; 256]; // a key name is at most 255 characters
+        let mut len = name.len() as u32;
+        // SAFETY: `len` is the length of `name`; the optional outputs are null.
+        let e = unsafe {
+            RegEnumKeyExW(k.0, i, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut())
+        };
+        match e {
+            ERROR_SUCCESS => out.push(String::from_utf16_lossy(&name[..len as usize])),
+            ERROR_NO_MORE_ITEMS => break,
+            e => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// Who declared to use an MSI package (Visual Studio, a bundle): the reference counting of WiX,
+/// `Installer\Dependencies\<provider>`, whose default value is the product code.
+pub fn dependents(code: &str) -> Result<Vec<String>, String> {
+    const DEPS: &str = r"SOFTWARE\Classes\Installer\Dependencies";
+    let err = |e| format!("registry, {DEPS}: {}", os_error(e));
+    let root = match open(HKEY_LOCAL_MACHINE, &wide(DEPS), KEY_WOW64_64KEY) {
+        Ok(k) => k,
+        Err(ERROR_FILE_NOT_FOUND) => return Ok(vec![]),
+        Err(e) => return Err(err(e)),
+    };
+    let mut out = Vec::new();
+    for p in subkeys(&root).map_err(err)? {
+        let Ok(k) = open(root.0, &wide(&p), KEY_WOW64_64KEY) else { continue };
+        if !string(&k, "").is_some_and(|c| c.eq_ignore_ascii_case(code)) {
+            continue;
+        }
+        match open(k.0, &wide("Dependents"), KEY_WOW64_64KEY) {
+            Ok(d) => out.extend(subkeys(&d).map_err(err)?),
+            Err(ERROR_FILE_NOT_FOUND) => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    // the fixed name every Visual Studio installation uses
+    for u in &mut out {
+        if u.eq_ignore_ascii_case("VS.{AEF703B8-D2CC-4343-915C-F54A30B90937}") {
+            *u = format!("Visual Studio ({u})");
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// Uninstall entries of the machine, 64-bit view first, then 32-bit. On a 32-bit system the two
 /// views are the same: harmless duplicates.
 pub fn uninstall_entries() -> Result<Vec<Entry>, String> {
@@ -94,26 +145,15 @@ pub fn uninstall_entries() -> Result<Vec<Entry>, String> {
             Err(ERROR_FILE_NOT_FOUND) => continue,
             Err(e) => return Err(format!("registry, {UNINSTALL}: {}", os_error(e))),
         };
-        for i in 0.. {
-            let mut name = [0u16; 256]; // a key name is at most 255 characters
-            let mut len = name.len() as u32;
-            // SAFETY: `len` is the length of `name`; the optional outputs are null.
-            let e = unsafe {
-                RegEnumKeyExW(root.0, i, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut())
-            };
-            match e {
-                ERROR_SUCCESS => {}
-                ERROR_NO_MORE_ITEMS => break,
-                e => return Err(format!("registry, listing {UNINSTALL}: {}", os_error(e))),
-            }
-            let key = String::from_utf16_lossy(&name[..len as usize]);
-            match open(root.0, &name[..=len as usize], view) {
+        for key in subkeys(&root).map_err(|e| format!("registry, listing {UNINSTALL}: {}", os_error(e)))? {
+            match open(root.0, &wide(&key), view) {
                 Ok(k) => out.push(Entry {
                     name: string(&k, "DisplayName"),
                     version: string(&k, "DisplayVersion"),
                     uninstall: string(&k, "UninstallString"),
                     quiet_uninstall: string(&k, "QuietUninstallString"),
                     msi: dword(&k, "WindowsInstaller") == Some(1),
+                    hidden: dword(&k, "SystemComponent") == Some(1),
                     unreadable: None,
                     key,
                 }),
@@ -337,6 +377,7 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         assert_eq!(r, Ok(Some(PRESENT.into())));
         uninstall_entries().unwrap();
+        assert_eq!(dependents("{00000000-0000-0000-0000-000000000000}"), Ok(vec![]));
     }
 
     #[test]

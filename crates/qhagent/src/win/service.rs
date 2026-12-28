@@ -189,7 +189,15 @@ pub fn install(config: &Path, start: bool) -> anyhow::Result<()> {
 pub fn prepare_config_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
     if dir.file_name().and_then(OsStr::to_str).is_some_and(|n| n.to_ascii_lowercase().starts_with("qhagent")) {
-        qh_winsec::protect_dir(dir, "").with_context(|| format!("protecting {}", dir.display()))
+        qh_winsec::protect_dir(dir, "").with_context(|| format!("protecting {}", dir.display()))?;
+        // configuration, key and token have a list of their own, which does not follow the directory
+        for f in std::fs::read_dir(dir)?.flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file())) {
+            match qh_winsec::protect_file(&f.path()) {
+                Err(e) if f.path().exists() => return Err(e).with_context(|| format!("protecting {}", f.path().display())),
+                _ => {} // a temporary file may be gone meanwhile
+            }
+        }
+        Ok(())
     } else {
         qh_winsec::check_secure(dir, false).map_err(|e| {
             anyhow::anyhow!("{e}\nThis directory will hold the private key: use C:\\ProgramData\\qhagent, or a directory whose name starts with qhagent")

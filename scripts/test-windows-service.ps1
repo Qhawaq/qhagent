@@ -74,8 +74,8 @@ try {
     if ($code -eq 0 -and (State) -eq 'Running') { Ok 'service installed and running' } else { Ko 'install' $o; if (Test-Path $log) { Get-Content $log | Write-Host } }
     $s = Get-CimInstance Win32_Service -Filter "Name='qhagent'"
     if ($s.StartName -eq 'LocalSystem' -and $s.StartMode -eq 'Auto') { Ok 'account LocalSystem, automatic start' } else { Ko 'service settings' "$($s.StartName) $($s.StartMode)" }
-    $others = @(Sids $D | Where-Object { @('S-1-5-18', 'S-1-5-32-544', $me.Identity.User.Value) -notcontains $_ })
-    if ($others.Count -eq 0) { Ok 'configuration directory closed to users' } else { Ko 'configuration directory' ($others -join ', ') }
+    $others = @(Sids $D | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_ })
+    if ($others.Count -eq 0) { Ok 'configuration directory: SYSTEM and Administrators only' } else { Ko 'configuration directory' ($others -join ', ') }
     $o = Run $A -c $cfg service install
     if ($code -eq 0) { Ok 'installing again updates the service' } else { Ko 'install again' $o }
 
@@ -178,7 +178,7 @@ class Setup { static int Main(string[] a) {
     $r = SystemJob (Zip "${gh}26.06/7z2606-x64.exe")
     if ($r.status -eq 'ok' -and $r.output.outcome -eq 'planned') { Ok "https download with redirect, SHA-256 verified ($($r.output.duration_ms) ms)" } else { Ko 'https download' (Show $r) }
     $r = SystemJob (Zip "${gh}26.06/no-such-file.exe")
-    if ($r.output.outcome -eq 'rejected' -and "$($r.output.violations[0].detail)" -like '*HTTP 404*') { Ok 'https download of a missing file: refused with the reason' } else { Ko 'https 404' (Show $r) }
+    if ($r.status -eq 'rejected' -and $r.output.outcome -eq 'rejected' -and $r.error -like '*HTTP 404*') { Ok 'https download of a missing file: refused with the reason' } else { Ko 'https 404' (Show $r) }
     Remove-Item $pexe -Force
     $r = SystemJob ([ordered]@{ packages = @(Setup @('/S', "/D=$prog")) })
     if ($r.status -eq 'rejected' -and $r.error -like '*qh-plugin-pkg.exe*antivirus*') { Ok 'program of the plugin missing: refused, naming file and antivirus' } else { Ko 'missing plugin' (Show $r) }

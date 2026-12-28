@@ -17,9 +17,10 @@ use windows_sys::Win32::Security::Authorization::{
     SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, GetTokenInformation,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl,
+    GetSecurityDescriptorOwner, GetTokenInformation,
     INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
@@ -99,6 +100,19 @@ pub fn current_user_sid() -> io::Result<String> {
             sid_string((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid)
         }
     })
+}
+
+/// The Administrators group is active in this process: SYSTEM, or an administrator past the UAC
+/// prompt. Files left to that group alone stay usable here.
+fn is_admin() -> bool {
+    let mut sid = [0u64; 9]; // 72 bytes, a SID is at most 68
+    let (mut len, mut member) = (size_of_val(&sid) as u32, 0);
+    // SAFETY: the buffer is larger than any SID; a null token is the one of this process.
+    unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), sid.as_mut_ptr().cast(), &mut len) != 0
+            && CheckTokenMembership(null_mut(), sid.as_mut_ptr().cast(), &mut member) != 0
+            && member != 0
+    }
 }
 
 /// True for SYSTEM and for an administrator past the UAC prompt.
@@ -193,9 +207,11 @@ pub fn check_secure(path: &Path, accept_me: bool) -> Result<(), String> {
     judge(&owner, grants.as_deref(), &[SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER, &me]).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Replace the access control list of a directory: SYSTEM, Administrators and the current account
-/// have full control, nobody else has any access; nothing is inherited from the parent and the
-/// existing content follows. `extra` adds SDDL entries, e.g. `(A;OICI;0x1301bf;;;WR)`.
+/// Replace the access control list of a directory: SYSTEM and Administrators have full control,
+/// nobody else has any access; nothing is inherited from the parent and the existing content
+/// follows. The current account is added only if it is not an administrator (tests, interactive use):
+/// an administrator must not leave his own account there, because programs he starts without the UAC
+/// prompt could then change files the service trusts. `extra` adds SDDL entries, e.g. `(A;OICI;0x1301bf;;;WR)`.
 pub fn protect_dir(path: &Path, extra: &str) -> io::Result<()> {
     protect(path, "OICI", extra)
 }
@@ -206,9 +222,12 @@ pub fn protect_file(path: &Path) -> io::Result<()> {
 }
 
 fn protect(path: &Path, inherit: &str, extra: &str) -> io::Result<()> {
-    let me = current_user_sid()?;
-    let mine = if me == SYSTEM { String::new() } else { format!("(A;{inherit};FA;;;{me})") };
-    let sddl = wide(format!("D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA){mine}{extra}"));
+    let admin = is_admin();
+    let mine = if admin { String::new() } else { format!("(A;{inherit};FA;;;{})", current_user_sid()?) };
+    // the owner can always rewrite the list: take the file over from a plain account
+    let owner = admin && read_acl(path).is_ok_and(|(o, _)| ![SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER].contains(&o.as_str()));
+    let own = if owner { "O:BA" } else { "" };
+    let sddl = wide(format!("{own}D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA){mine}{extra}"));
     let w = wide(path);
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: valid NUL-terminated strings; `dacl` points inside `sd`, freed after its use.
@@ -221,11 +240,18 @@ fn protect(path: &Path, inherit: &str, extra: &str) -> io::Result<()> {
         if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 || present == 0 {
             return Err(io::Error::last_os_error());
         }
+        let (mut sid, mut what) = (null_mut(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION);
+        if owner {
+            if GetSecurityDescriptorOwner(sd, &mut sid, &mut defaulted) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            what |= OWNER_SECURITY_INFORMATION;
+        }
         let rc = SetNamedSecurityInfoW(
             w.as_ptr(),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
+            what,
+            sid,
             null_mut(),
             dacl,
             null(),
@@ -273,6 +299,10 @@ mod tests {
         if std::env::var_os("WINEPREFIX").is_some() {
             std::fs::remove_dir_all(&d).unwrap();
             return; // Wine does not store these lists faithfully
+        }
+        if is_admin() {
+            check_secure(&d, false).unwrap(); // the service must accept what an administrator prepared
+            check_secure(&f, false).unwrap();
         }
         // open it to every user: refused, for the directory and for a file created in it
         protect_dir(&d, "(A;OICI;0x1301bf;;;BU)").unwrap();

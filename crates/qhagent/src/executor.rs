@@ -195,9 +195,9 @@ impl Agent {
         // the plugin did its part, the change did not succeed: the job must not look fine
         if out.status == ResultStatus::Ok
             && spec.mutating
-            && let Some(e) = failed_outcome(&out.output)
+            && let Some((status, e)) = bad_outcome(&out.output)
         {
-            out.status = ResultStatus::Failed;
+            out.status = status;
             out.error = Some(e);
         }
         self.audit.record(
@@ -284,21 +284,27 @@ impl Agent {
     }
 }
 
-/// Report of an action that changes the system with `"outcome": "failed"`: the error to show. The
-/// report itself is kept.
-fn failed_outcome(o: &Value) -> Option<String> {
-    if o.get("outcome").and_then(Value::as_str) != Some("failed") {
-        return None;
-    }
-    let mut why: Vec<&str> = o["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if why.is_empty() {
-        why = o["items"].as_array().into_iter().flatten().filter_map(|i| i["detail"].as_str()).collect();
-    }
-    let mut e = "outcome: failed".to_string();
+/// Report of an action that changes the system with `"outcome": "failed"` or `"rejected"` (dry runs
+/// included: a refused trial must not count as a good one): status and error to show. The report
+/// itself is kept.
+fn bad_outcome(o: &Value) -> Option<(ResultStatus, String)> {
+    let outcome = o.get("outcome").and_then(Value::as_str)?;
+    let status = match outcome {
+        "failed" => ResultStatus::Failed,
+        "rejected" => ResultStatus::Rejected,
+        _ => return None,
+    };
+    let list = |k: &str, field: Option<&str>| -> Vec<String> {
+        let text = |v: &Value| field.map_or(v, |f| &v[f]).as_str().map(String::from);
+        o[k].as_array().into_iter().flatten().filter_map(text).collect()
+    };
+    let why = [list("violations", Some("detail")), list("warnings", None), list("items", Some("detail"))];
+    let why = why.into_iter().find(|w| !w.is_empty()).unwrap_or_default();
+    let mut e = format!("outcome: {outcome}");
     if !why.is_empty() {
         e.push_str(&format!(" ({})", why.join("; ")));
     }
-    Some(e.chars().take(1000).collect())
+    Some((status, e.chars().take(1000).collect()))
 }
 
 fn validate_output(format: &str, v: &Value) -> Result<(), String> {
@@ -336,13 +342,15 @@ mod tests {
 
     #[test]
     fn failed_changes_are_failures() {
-        let e = failed_outcome(&json!({"outcome": "failed", "warnings": ["a", "b"]})).unwrap();
-        assert_eq!(e, "outcome: failed (a; b)");
-        let e = failed_outcome(&json!({"outcome": "failed", "items": [{"detail": "x"}, {}]})).unwrap();
-        assert_eq!(e, "outcome: failed (x)");
-        assert_eq!(failed_outcome(&json!({"outcome": "failed"})).unwrap(), "outcome: failed");
+        let f = ResultStatus::Failed;
+        let e = |v| bad_outcome(&v).unwrap();
+        assert_eq!(e(json!({"outcome": "failed", "warnings": ["a", "b"]})), (f, "outcome: failed (a; b)".into()));
+        assert_eq!(e(json!({"outcome": "failed", "items": [{"detail": "x"}, {}]})), (f, "outcome: failed (x)".into()));
+        assert_eq!(e(json!({"outcome": "failed"})), (f, "outcome: failed".into()));
+        let r = json!({"outcome": "rejected", "violations": [{"rule": "policy", "detail": "no policy"}], "warnings": ["w"]});
+        assert_eq!(e(r), (ResultStatus::Rejected, "outcome: rejected (no policy)".into()));
         for o in [json!({"outcome": "ok"}), json!({"outcome": "planned"}), json!({"pong": true}), Value::Null] {
-            assert!(failed_outcome(&o).is_none());
+            assert!(bad_outcome(&o).is_none());
         }
     }
 }

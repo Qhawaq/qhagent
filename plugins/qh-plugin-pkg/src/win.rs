@@ -273,6 +273,8 @@ pub struct Entry {
     pub uninstall: Option<String>,
     pub quiet_uninstall: Option<String>,
     pub msi: bool,
+    /// Not shown to users (`SystemComponent`): a part of another product.
+    pub hidden: bool,
     /// The entry exists but could not be read, and why.
     pub unreadable: Option<String>,
 }
@@ -308,13 +310,15 @@ pub fn detect(
         }
         WinDetect::Uninstall { display_name, .. } => {
             let want = display_name.trim().to_lowercase();
-            // several entries with the same name: the newest; same version: the first (64-bit)
+            // several entries with the same name: one that users see before the hidden parts of a
+            // bundle (same name, other version scheme), then the newest, then the first (64-bit)
             let e = entries
                 .iter()
                 .filter(|e| e.name.as_ref().is_some_and(|n| n.to_lowercase() == want))
                 .reduce(|a, b| {
                     let v = |e: &Entry| e.version.clone().unwrap_or_default();
-                    if ver_cmp(&v(b), &v(a)) == Ordering::Greater { b } else { a }
+                    let o = a.hidden.cmp(&b.hidden).then_with(|| ver_cmp(&v(b), &v(a)));
+                    if o == Ordering::Greater { b } else { a }
                 });
             (e, e.filter(|e| e.msi && is_guid(&e.key)).map(|e| e.key.clone()))
         }
@@ -357,8 +361,11 @@ pub fn msiexec_install_line(msi: &str, log: &str, props: &[String]) -> String {
     l
 }
 
-pub fn msiexec_remove_line(code: &str, log: &str) -> String {
-    format!("/x {code} /qn /norestart /l*v \"{log}\"")
+/// `ignore_dependents`: property read by the packages that count who uses them (WiX). Without it they
+/// answer 0 and stay installed.
+pub fn msiexec_remove_line(code: &str, log: &str, ignore_dependents: bool) -> String {
+    let i = if ignore_dependents { " IGNOREDEPENDENCIES=ALL" } else { "" };
+    format!("/x {code}{i} /qn /norestart /l*v \"{log}\"")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -682,7 +689,7 @@ pub mod live {
                 Action::Remove => {
                     let d = self.detected.get(&s.name).cloned().unwrap_or_default();
                     if let Some(code) = &d.product_code {
-                        (msiexec.clone(), msiexec_remove_line(code, &msilog), true)
+                        (msiexec.clone(), msiexec_remove_line(code, &msilog, req.ignore_dependents), true)
                     } else if let Some(args) =
                         inst.map(|i| &i.uninstall_args).filter(|a| !a.is_empty())
                     {
@@ -855,6 +862,21 @@ pub mod live {
                                 ),
                                 rule: Some(Rule::Unresolvable),
                             });
+                        }
+                        if let Some(code) = d.product_code.as_ref().filter(|_| !req.ignore_dependents) {
+                            let err = |message| SimError {
+                                not_found: vec![],
+                                message,
+                                rule: Some(Rule::Unresolvable),
+                            };
+                            let users = winapi::dependents(code).map_err(err)?;
+                            if !users.is_empty() {
+                                return Err(err(format!(
+                                    "{}: used by {}: remove it from there, or set ignore_dependents if that software is gone",
+                                    s.name,
+                                    users.join(", ")
+                                )));
+                            }
                         }
                         plan.push(PlanEntry {
                             name: s.name.clone(),
@@ -1061,6 +1083,16 @@ mod tests {
         assert_eq!((by_name("MY APP").version.as_deref(), by_name("MY APP").product_code), (Some("10.0"), None));
         assert!(by_name("7-zip 24.09 (x64 edition)").product_code.is_some());
         assert!(!by_name("My").found);
+        // .NET Core 2.1: the bundle and its hidden MSI have the same name, the MSI a higher version
+        let mut two = vec![
+            Entry { hidden: true, ..e("{0AF1B4C5-0000-0000-0000-000000000000}", "Runtime", "16.120.30411", true) },
+            e("{bundle}", "Runtime", "2.1.30.30411", false),
+        ];
+        for _ in 0..2 {
+            let d = detect(&rule(json!({"type": "uninstall", "display_name": "Runtime"})), &two, &none).unwrap();
+            assert_eq!((d.version.as_deref(), d.product_code), (Some("2.1.30.30411"), None));
+            two.reverse();
+        }
         // could not look is not "not installed"
         assert!(detect(&rule(json!({"type": "msi-product-code", "code": "{LOCKED}"})), &list, &none).unwrap_err().contains("denied"));
         let file = rule(json!({"type": "file", "path": "C:\\a.exe"}));
@@ -1103,7 +1135,7 @@ mod tests {
             "/i \"C:\\ProgramData\\qhagent\\pkg-cache\\a.msi\" /qn /norestart /l*v \"C:\\l.log\" INSTALLDIR=\"C:\\Program Files\\7-Zip\" ALLUSERS=1"
         );
         assert_eq!(
-            msiexec_remove_line("{A}", "C:\\l.log"),
+            msiexec_remove_line("{A}", "C:\\l.log", false),
             "/x {A} /qn /norestart /l*v \"C:\\l.log\""
         );
         assert_eq!(classify(0, None, true, false), Exit::Ok);
