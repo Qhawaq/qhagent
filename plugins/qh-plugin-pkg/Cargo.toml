@@ -2,6 +2,7 @@
 name = "qh-plugin-pkg"
 description = "qhagent plugin (elevated, mutating, signed jobs only): install and remove application software (apt, dnf, Windows MSI/EXE)"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -28,3 +29,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
+
+[build-dependencies]
+winresource.workspace = true

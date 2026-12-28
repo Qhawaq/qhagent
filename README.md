@@ -7,9 +7,13 @@ The **core** contains no domain logic. It handles identity, mutual TLS, verifica
 plugin supervision and auditing. Inventory, patching and packages are **plugins**: separate, signed
 processes that run with the least privilege they need. The agent opens **no listening port**.
 
-> **Status: pre-release (0.1.2).** Tested end to end on Linux with apt, and on Windows 11, Windows
-> Server 2022 and 2025. The installer is new. Windows programs are **not code-signed** yet, so Windows
-> warns before running them.
+> **Status: pre-release (0.1.3).** Tested end to end on Linux with apt, and on Windows 11, Windows
+> Server 2022 and 2025. Windows programs are **not code-signed** yet: Windows warns before running
+> them and an antivirus may block them. See the [Code signing policy](docs/code-signing-policy.md).
+
+**Download:** [releases](https://github.com/Qhawaq/qhagent/releases), with a guided installer for
+Windows ([how it works](docs/windows-setup.md)). It needs a compatible server, which is not part of
+this repository. On Linux, build from source.
 
 ## What works
 
@@ -17,13 +21,13 @@ processes that run with the least privilege they need. The agent opens **no list
 |---|---|---|
 | Core: signed jobs, plugin isolation, audit, offline queue | Tested (Debian/Ubuntu) | Tested |
 | Service | systemd | Native service, tested |
-| Enrollment, certificate renewal, signed configuration, proxy | Tested | Implemented, not yet used with a real server |
+| Enrollment, certificate renewal, signed configuration, proxy | Tested | Enrollment and signed configuration tested on Windows 11 with a real server; renewal and proxy not yet |
 | Installation with an activation code | `qhagent activate` | Guided or unattended setup |
 | `inventory-software`: CycloneDX 1.6 SBOM with purl and CPE | dpkg, rpm, snap, flatpak | Registry, hotfixes, server roles (tested on Windows 11) |
 | `inventory-hardware`: firmware, CPU microcode, disks, NICs, TPM | Tested | Tested on Windows 11 |
 | `patch-os`: available updates, reboot state, diagnosis (read only) | apt tested; dnf supported, not validated | Windows Update, tested on Windows 11 |
 | `patch-os-apply`: install updates, repair a broken update stack | apt tested; dnf not validated | Levels 1 and 2 tested on Windows 11; levels 3 and 4 not tested |
-| `pkg`: install and remove applications | apt tested; dnf not validated | MSI tested on Windows 11; EXE unit tests only |
+| `pkg`: install and remove applications | apt tested; dnf not validated | MSI and EXE, with https download, tested on Windows 11 |
 
 Intended Windows targets are Windows 10 or later and Windows Server 2016 or later. CI runs
 the system tests on Windows Server. macOS is not supported.
@@ -141,6 +145,16 @@ With a server, a new host needs only its `agent_id`, the server address, the CA 
 one-time token. The agent generates its private key **on the host**, where it stays, sends a
 certificate request and waits until an operator signs it. Renewal follows the same path: the new
 certificate is used on trial and the old one is restored if no heartbeat succeeds.
+
+## Code signing policy
+
+Windows releases will be signed through the SignPath Foundation once the application is accepted: what
+is signed, by whom and how it is approved is in the [Code signing policy](docs/code-signing-policy.md).
+
+## Privacy
+
+The agent sends data only to the server named in the activation code, never to the authors. The full
+list is in the [Privacy policy](docs/privacy.md).
 
 ## Tests
 

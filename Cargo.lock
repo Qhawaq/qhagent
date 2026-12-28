@@ -1105,14 +1105,14 @@ dependencies = [
 
 [[package]]
 name = "qh-bom"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "qh-patch"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1123,16 +1123,17 @@ dependencies = [
 
 [[package]]
 name = "qh-plugin-hello"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "gethostname",
  "qh-plugin-sdk",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-inventory-hardware"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1140,11 +1141,12 @@ dependencies = [
  "qh-plugin-sdk",
  "serde_json",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-inventory-software"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "gethostname",
@@ -1154,31 +1156,34 @@ dependencies = [
  "serde_json",
  "uuid",
  "winreg",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-patch-os"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "qh-patch",
  "qh-plugin-sdk",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-patch-os-apply"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "qh-patch",
  "qh-plugin-sdk",
  "qh-protocol",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-pkg"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "hex",
@@ -1191,11 +1196,12 @@ dependencies = [
  "sha2",
  "toml",
  "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]
 name = "qh-plugin-sdk"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "interprocess",
@@ -1207,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "qh-protocol"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1224,14 +1230,14 @@ dependencies = [
 
 [[package]]
 name = "qh-winsec"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "qhagent"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1260,12 +1266,13 @@ dependencies = [
  "widestring",
  "windows-service",
  "windows-sys 0.61.2",
+ "winresource",
  "x509-parser",
 ]
 
 [[package]]
 name = "qhctl"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1279,6 +1286,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
@@ -2448,6 +2456,15 @@ checksum = "cb5a765337c50e9ec252c2069be9bf91c7df47afb103b642ba3a53bf8101be97"
 dependencies = [
  "cfg-if",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]

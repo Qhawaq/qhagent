@@ -2,6 +2,7 @@
 name = "qhctl"
 description = "Operator tool: key generation, plugin manifest signing, job signing"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -20,3 +21,6 @@ humantime.workspace = true
 base64.workspace = true
 serde.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+
+[build-dependencies]
+winresource.workspace = true

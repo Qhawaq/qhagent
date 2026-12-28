@@ -2,6 +2,7 @@
 name = "qh-plugin-inventory-software"
 description = "qhagent plugin: installed software inventory as CycloneDX 1.6 (purl + CPE)"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -18,3 +19,6 @@ gethostname.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+
+[build-dependencies]
+winresource.workspace = true

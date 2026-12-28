@@ -9,5 +9,8 @@ The private key that signs the plugins stays on the maintainer's computer, so a 
    manifests, uploads only the signatures and starts the build of the installer.
 3. Try `qhagent-setup-X.Y.Z.exe` from the draft, write the notes, publish.
 
+When code signing is active (see the [policy](code-signing-policy.md)) the programs must be signed
+**before** step 2, because the plugin manifests contain their SHA-256; the installer after it is built.
+
 The installer trusts no key by itself: the public key comes with the activation code. Another
 organization can sign the same plugins with its own key and build its own installer.

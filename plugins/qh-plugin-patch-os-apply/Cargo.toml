@@ -2,6 +2,7 @@
 name = "qh-plugin-patch-os-apply"
 description = "qhagent plugin (elevated, mutating, signed jobs only): install OS updates and repair the update stack (apt, dnf, Windows Update)"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -13,3 +14,6 @@ qh-plugin-sdk.workspace = true
 qh-protocol.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

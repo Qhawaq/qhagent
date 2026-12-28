@@ -75,6 +75,11 @@ try {
     # that command loads the agent from an administrator's account: it must not leave it in the lists
     $mine = @('.', 'agent.toml', 'state', 'state\audit.jsonl' | Where-Object { (& $sid "$Data\$_") -contains $id.Identity.User.Value })
     if ($mine.Count -eq 0) { Ok 'commands of an administrator leave no access to his account' } else { Ko 'account in the lists' ($mine -join ', ') }
+    # product name and version: the same everywhere, as code signing requires
+    $want = (Get-Item $Setup).VersionInfo.ProductVersion.Trim()
+    $bad = @(@($Setup) + @(Get-ChildItem $App -Recurse -Filter *.exe | Where-Object Name -notlike 'unins*' | ForEach-Object FullName) + $Qhctl | Where-Object {
+        $v = (Get-Item $_).VersionInfo; "$($v.ProductName)".Trim() -ne 'qhagent' -or "$($v.ProductVersion)".Trim() -ne $want })
+    if ($want -and $bad.Count -eq 0) { Ok "every program says qhagent $want" } else { Ko "version information (setup: $want)" ($bad -join ', ') }
     $lnk = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*qhagent*.lnk')
     if ($lnk.Count -eq 1) { Ok "Start menu: $($lnk[0].BaseName)" } else { Ko 'Start menu' "$($lnk.Count) entries" }
 

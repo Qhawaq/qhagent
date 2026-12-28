@@ -111,7 +111,8 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue)[0].FullName }
-          & $iscc /DAppVersion=0.1.0 "/DStage=$PWD\stage" "/O$PWD\out" packaging\windows\qhagent.iss
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$v" "/DStage=$PWD\stage" "/O$PWD\out" packaging\windows\qhagent.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
@@ -134,4 +135,4 @@ jobs:
         with: { name: qhagent-setup-test, path: setup }
       - name: Install, update, register again, remove
         shell: powershell
-        run: .\scripts\test-setup.ps1 -Setup setup\qhagent-setup-0.1.0.exe -Qhctl setup\qhctl.exe -PluginKey setup\plugins.pub
+        run: .\scripts\test-setup.ps1 -Setup (Get-Item setup\qhagent-setup-*.exe).FullName -Qhctl setup\qhctl.exe -PluginKey setup\plugins.pub

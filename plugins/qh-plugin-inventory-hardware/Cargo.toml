@@ -2,6 +2,7 @@
 name = "qh-plugin-inventory-hardware"
 description = "qhagent plugin: minimal hardware inventory as CycloneDX 1.6 (machine, firmware, CPU, memory, disks, NICs, TPM)"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -14,3 +15,6 @@ serde_json.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 gethostname.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

@@ -2,6 +2,7 @@
 name = "qhagent"
 description = "qhagent core: identity, mTLS transport, signed jobs, plugin supervision, audit"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -53,3 +54,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

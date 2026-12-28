@@ -2,6 +2,7 @@
 name = "qh-plugin-hello"
 description = "Test/diagnostic plugin for qhagent (ping, echo, sleep)"
 version.workspace = true
+build = "../../packaging/windows/version.rs"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,3 +12,6 @@ authors.workspace = true
 qh-plugin-sdk.workspace = true
 serde_json.workspace = true
 gethostname.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
