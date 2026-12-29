@@ -239,6 +239,10 @@ pub fn classify(json: &str, f: &mut Found) -> Result<(), String> {
             ),
             _ => {}
         }
+    } else {
+        // DISM does not start with the reduced token of a read-only plugin
+        f.check("image-health", "not verified");
+        f.unverified.push("component-store".into());
     }
     let cbs: Vec<String> = list(v.get("cbs_errors"))
         .iter()
@@ -305,6 +309,7 @@ mod tests {
         let mut d = Diagnosis {
             findings: f.findings,
             checks: f.checks,
+            unverified: f.unverified,
             ..Default::default()
         };
         d.conclude();
@@ -316,7 +321,10 @@ mod tests {
     #[test]
     fn healthy_host() {
         let d = diag(HEALTHY);
-        assert!(d.healthy, "{:?}", d.findings);
+        assert!(d.healthy && d.unverified.is_empty(), "{:?}", d.findings);
+        // CheckHealth did not run: no fault, but not a clean bill either
+        let d2 = diag(&HEALTHY.replace(r#""image_health":"Healthy""#, r#""image_health":null"#));
+        assert_eq!((d2.healthy, d2.unverified, d2.checks["image-health"].as_str()), (true, vec!["component-store".to_string()], "not verified"));
         assert_eq!(d.checks["search"], "ok (3 updates, 41 s)");
         assert_eq!(d.checks["service:wuauserv"], "start=3 status=Running");
     }

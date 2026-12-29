@@ -258,7 +258,7 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 $r = Envelope (Exe qhagent.exe -c $cfg invoke patch-os diagnose --params '{\"search_timeout_secs\":300}')
 if ($r -and $r.status -eq 'ok') {
     $d = $r.output
-    Ok "diagnose ok ($([int]($sw.ElapsedMilliseconds/1000)) s): healthy=$($d.healthy) recommended_level=$($d.recommended_level)"
+    Ok "diagnose ok ($([int]($sw.ElapsedMilliseconds/1000)) s): healthy=$($d.healthy) recommended_level=$($d.recommended_level) not verified: $(@($d.unverified) -join ',')"
     foreach ($f in @($d.findings)) { if ($f) { Write-Host "      $($f.fault) L$($f.level) $($f.code) $($f.evidence)" -ForegroundColor Yellow } }
     Write-Host "    search: $($d.checks.search) | image: $($d.checks.'image-health') | reboot: $($d.checks.'reboot-pending')"
     $svcTruth = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\wuauserv').Start

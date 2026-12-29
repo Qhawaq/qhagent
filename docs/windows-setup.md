@@ -22,6 +22,20 @@ Add `/PROXY=http://proxy.example:3128` if needed. Without `/CODEFILE` it updates
 Exit code 0: done; 10: programs installed, but activation or service failed. `/CODEFILE` is a file
 because a command line can be read by every user; delete it afterwards.
 
+## Antivirus and SmartScreen
+
+The programs are not [code-signed](code-signing-policy.md). SmartScreen can stop the installer: check
+its SHA-256 first, then *More info* → *Run anyway*.
+
+An antivirus can quarantine a plugin, most likely `qh-plugin-pkg.exe`, because it installs software.
+The agent then refuses its jobs and says that the program is missing. In that case:
+
+1. compare the installer with `SHA256SUMS`;
+2. restore the file from the quarantine, or run the installer again;
+3. if it happens again, exclude **that file only**, for example
+   `C:\Program Files\qhagent\plugins\qh-plugin-pkg.exe`, never the whole folder or PowerShell;
+4. report the false positive to the producer of the antivirus, and open an issue here.
+
 ## What the code contains
 
 Address of the server, name of the computer, one-time token, CA of the server and the public keys

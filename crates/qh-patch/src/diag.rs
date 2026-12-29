@@ -102,6 +102,8 @@ pub struct Found {
     pub manager: String,
     pub findings: Vec<Finding>,
     pub checks: BTreeMap<String, String>,
+    /// Checks that could not run.
+    pub unverified: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -630,6 +632,7 @@ pub fn diagnose(ctx: &Ctx, p: &DiagParams) -> Result<Diagnosis, PluginError> {
         timestamp: crate::now(),
         findings: f.findings,
         checks: f.checks,
+        unverified: f.unverified,
         warnings: f.warnings,
         collection_ms: started.elapsed().as_millis() as u64,
         ..Default::default()
@@ -639,8 +642,9 @@ pub fn diagnose(ctx: &Ctx, p: &DiagParams) -> Result<Diagnosis, PluginError> {
         ctx.warn(w);
     }
     ctx.info(format!(
-        "diagnosis: healthy={} recommended_level={} findings={}",
+        "diagnosis: healthy={}{} recommended_level={} findings={}",
         d.healthy,
+        if d.unverified.is_empty() { String::new() } else { format!(" (not verified: {})", d.unverified.join(", ")) },
         d.recommended_level,
         d.findings
             .iter()

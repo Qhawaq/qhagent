@@ -7,9 +7,9 @@ The **core** contains no domain logic. It handles identity, mutual TLS, verifica
 plugin supervision and auditing. Inventory, patching and packages are **plugins**: separate, signed
 processes that run with the least privilege they need. The agent opens **no listening port**.
 
-> **Status: pre-release (0.1.3).** Tested end to end on Linux with apt, and on Windows 11, Windows
-> Server 2022 and 2025. Windows programs are **not code-signed** yet: Windows warns before running
-> them and an antivirus may block them. See the [Code signing policy](docs/code-signing-policy.md).
+> **Status: pre-release (0.1.4).** Tested end to end on Linux with apt, and on Windows 11, Windows
+> Server 2022 and 2025. Windows programs are **not code-signed**: Windows warns before running
+> them and an antivirus may block them. See [how to check a download](docs/code-signing-policy.md).
 
 **Download:** [releases](https://github.com/Qhawaq/qhagent/releases), with a guided installer for
 Windows ([how it works](docs/windows-setup.md)). It needs a compatible server, which is not part of
@@ -146,10 +146,10 @@ one-time token. The agent generates its private key **on the host**, where it st
 certificate request and waits until an operator signs it. Renewal follows the same path: the new
 certificate is used on trial and the old one is restored if no heartbeat succeeds.
 
-## Code signing policy
+## Code signing
 
-Windows releases will be signed through the SignPath Foundation once the application is accepted: what
-is signed, by whom and how it is approved is in the [Code signing policy](docs/code-signing-policy.md).
+The Windows programs are not code-signed. How they are built, how to check a download and what the
+plugin signatures guarantee: [Code signing](docs/code-signing-policy.md).
 
 ## Privacy
 

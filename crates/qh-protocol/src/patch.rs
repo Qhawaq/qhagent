@@ -331,6 +331,9 @@ pub struct Diagnosis {
     /// Highest level among repairable findings (0 = nothing the agent can repair).
     pub recommended_level: u8,
     pub findings: Vec<Finding>,
+    /// Checks that could not run, e.g. `component-store`: `healthy` says nothing about them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<String>,
     /// Raw facts the findings are based on (service states, free space, last errors…).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checks: BTreeMap<String, String>,

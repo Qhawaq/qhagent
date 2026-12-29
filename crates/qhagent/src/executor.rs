@@ -284,13 +284,13 @@ impl Agent {
     }
 }
 
-/// Report of an action that changes the system with `"outcome": "failed"` or `"rejected"` (dry runs
+/// Report of an action that changes the system with `"outcome": "failed"`, `"partial"` or `"rejected"` (dry runs
 /// included: a refused trial must not count as a good one): status and error to show. The report
 /// itself is kept.
 fn bad_outcome(o: &Value) -> Option<(ResultStatus, String)> {
     let outcome = o.get("outcome").and_then(Value::as_str)?;
     let status = match outcome {
-        "failed" => ResultStatus::Failed,
+        "failed" | "partial" => ResultStatus::Failed,
         "rejected" => ResultStatus::Rejected,
         _ => return None,
     };
@@ -347,6 +347,7 @@ mod tests {
         assert_eq!(e(json!({"outcome": "failed", "warnings": ["a", "b"]})), (f, "outcome: failed (a; b)".into()));
         assert_eq!(e(json!({"outcome": "failed", "items": [{"detail": "x"}, {}]})), (f, "outcome: failed (x)".into()));
         assert_eq!(e(json!({"outcome": "failed"})), (f, "outcome: failed".into()));
+        assert_eq!(e(json!({"outcome": "partial", "warnings": ["b not installed"]})), (f, "outcome: partial (b not installed)".into()));
         let r = json!({"outcome": "rejected", "violations": [{"rule": "policy", "detail": "no policy"}], "warnings": ["w"]});
         assert_eq!(e(r), (ResultStatus::Rejected, "outcome: rejected (no policy)".into()));
         for o in [json!({"outcome": "ok"}), json!({"outcome": "planned"}), json!({"pong": true}), Value::Null] {
